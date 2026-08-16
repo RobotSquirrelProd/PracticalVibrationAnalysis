@@ -6,21 +6,25 @@
 %          (  ^_^  )
 %             \_/_
 %
+% Confidential and proprietary computer code and data.
+%
+% Copyright 2026 Robot Squirrel Productions.  All rights reserved. This
+% computer code is proprietary to Robot Squirrel Productions and/or its
+% affiliate(s) and may be covered by patents. It may not be used,
+% disclosed, modified, transferred, or reproduced without prior written
+% consent.
+%
 % ABOUT
-% This test harness excercises the forced torsional test harness.
+% This test harness exercises the forced torsional test harness.
 %
 % DEVELOPMENT NOTES
 % The primary function, CalcForcedTorsResp, depends on the
-% CalcFreeFreeTorsResp function so the test harness excercises both
+% CalcFreeFreeTorsResp function so the test harness exercises both
 % functions.
 %
 % This file has been structured to run in MATLAB's unit test environment:
 %   results = runtests("CalcForcedTorsResp_Tests.m"); table(results)
 %
-% Last run: 18 Apr 2026 
-% Totals:
-%    4 Passed, 0 Failed, 0 Incomplete.
-%    1.384 seconds testing time.
 % 
 % The MATLAB test environment requires each section of code inside the main
 % comment header to run independently. For this reason, some code pieces
@@ -53,14 +57,14 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
 
             d_MoIp = [1, 2, 3];
             d_kt = [1, 2, 0];
-            d_len = ones(size(d_kt));
+            d_axial = ones(size(d_kt));
 
             d_damp_int = [1e-2, 2e-2, 0];
             d_damp_ext = [1e-10, 2e-10, 3e-10];
             d_obs = [1, 1, 1, 0, 0, 0];
 
             [h, d_eigvec, omega_cpm, h_mass_elastic, ss_rotor] = ...
-                CalcForcedTorsResp(d_MoIp, d_kt, d_len, ...
+                CalcForcedTorsResp(d_MoIp, d_kt, d_axial, ...
                 d_damp_int, d_damp_ext, d_obs);
 
             omega_analytical_cpm1 = 8.9138119652212137794;
@@ -94,7 +98,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
 
             d_MoIp = [1, 2];
             d_kt = [3, 0];
-            d_len = ones(size(d_kt));
+            d_axial = ones(size(d_kt));
 
             d_damp_int = [3e-2, 0];
             d_damp_ext = [1e-4, 2e-4];
@@ -105,7 +109,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
             b_no_plots = false;
 
             [h, d_eigvec, omega_cpm, h_mass_elastic, ss_rotor] = ...
-                CalcForcedTorsResp(d_MoIp, d_kt, d_len, ...
+                CalcForcedTorsResp(d_MoIp, d_kt, d_axial, ...
                 d_damp_int, d_damp_ext, d_obs, ...
                 i_station_skip, y_max_tick_input, ...
                 'b_no_plots', b_no_plots);
@@ -141,9 +145,9 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
             d_u_kt = [0.04, 0.00];
 
             d_kt_ext = [0.5, 0.25];
-            d_u_kt_ext = [0.004, 0.002]; %#ok<NASGU>
+            d_u_kt_ext = [0.004, 0.002]; 
 
-            d_len = ones(size(d_kt));
+            d_axial = ones(size(d_kt));
             d_damp_int = [3e-2, 0];
             d_damp_ext = [1e-4, 2e-4];
             d_obs = [1, 1, 0, 0];
@@ -154,7 +158,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
             b_supr_degen = false;
 
             [h, d_eigvec, omega_cpm, h_mass_elastic, ss_rotor] = ...
-                CalcForcedTorsResp(d_MoIp, d_kt, d_len, ...
+                CalcForcedTorsResp(d_MoIp, d_kt, d_axial, ...
                 d_damp_int, d_damp_ext, d_obs, ...
                 i_station_skip, y_max_tick_input, ...
                 'b_no_plots', b_no_plots, ...
@@ -163,7 +167,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
                 'd_u_MoIp', d_u_MoIp, ...
                 'd_u_kt', d_u_kt);
 
-            testCase.verifyLessThan(abs(d_eigvec(1) - 1.000), ...
+              testCase.verifyLessThan(abs(abs(d_eigvec(2,1)) - 1.000), ...
                 testCase.d_abs_tol_mode_shape, ...
                 "Failed to return correct mode shape.");
 
@@ -184,6 +188,10 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
 
         function testTwoMassWithExternalStiffnessAndFullUncertainty(testCase)
 
+            close all
+
+            % Define the system, starting with polar mass moment of
+            % inertial (polar MoI)
             d_MoIp = [1, 2];
             d_u_MoIp = [0.01, 0.02];
 
@@ -193,7 +201,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
             d_kt_ext = [0.5, 0.25];
             d_u_kt_ext = [0.04, 0.02];
 
-            d_len = ones(size(d_kt));
+            d_axial = ones(size(d_kt));
             d_damp_int = [3e-2, 0];
             d_damp_ext = [1e-4, 2e-4];
             d_obs = [1, 1, 0, 0];
@@ -204,7 +212,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
             b_supr_degen = false;
 
             [h, d_eigvec, omega_cpm, h_mass_elastic, ss_rotor] = ...
-                CalcForcedTorsResp(d_MoIp, d_kt, d_len, ...
+                CalcForcedTorsResp(d_MoIp, d_kt, d_axial, ...
                 d_damp_int, d_damp_ext, d_obs, ...
                 i_station_skip, y_max_tick_input, ...
                 'b_no_plots', b_no_plots, ...
@@ -214,7 +222,7 @@ classdef CalcForcedTorsResp_Tests < matlab.unittest.TestCase
                 'd_u_kt', d_u_kt, ...
                 'd_u_kt_ext', d_u_kt_ext);
 
-            testCase.verifyLessThan(abs(d_eigvec(1) - 1.000), ...
+            testCase.verifyLessThan(abs(abs(d_eigvec(2,1)) - 1.000), ...
                 testCase.d_abs_tol_mode_shape, ...
                 "Failed to return correct mode shape.");
 

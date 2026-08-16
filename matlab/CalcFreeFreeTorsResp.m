@@ -1,38 +1,52 @@
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-% Copyright 2026 Robot Squirrel Productions.
+% Copyright 2024 Robot Squirrel Productions.
 %
 %          (\_   _/)
 %          ( o   o )
 %          (  ^_^  )
 %             \_/_
 %
+% Confidential and proprietary computer code and data.
+%
+% All rights reserved. This computer code is proprietary to Robot Squirrel
+% Productions and/or its affiliate(s) and may be covered by patents. It may
+% not be used, disclosed, modified, transferred, or reproduced without
+% prior written consent.
+%
 % ABOUT
-% Eigenvector analysis of a single torsional model. The code also handles
-% branched systems so even the forced torsional vibration parameters should
-% be passed through this function to be consolidated into a single system.
+% Eigenvector analysis of a single torsional model. It can run alone;
+% however, it has been built to support the CalcForcedTorsResp.m
+% function. This function also handles branched systems (usually gears). 
+%
+% To support these systems and keep a consistent model, this function
+% collapses the branched system into a single system for parameters,
+% including damping, for consumption by the CalcForcedTorsResp function.
+%
+% This function does not use the damping factors - it always returns the
+% undamped free-free vibration response
 %
 % DEPENDENCIES
 % This function requires the following toolboxe(s):
 % - Control System Toolbox
 %
 % EXAMPLE
-% [h, d_eigvec, d_ft, h_mass_elastic] =...
+% [h, d_eigvec, d_omega, h_mass_elastic] =...
 %   CalcFreeFreeTorsResp(d_MoIp, d_kt, varargin)
 %
 % INPUT
 % d_MoIp - (REQUIRED, NUMERIC VECTOR) Vector of shaft rotational
-%   inertias (in-lb-s^2).
+%   inertia values (in-lbf-s^2).
 % d_kt - (REQUIRED, NUMERIC VECTOR)  Vector of shaft torsional
-%   stiffness (in-lb/rad). Set this to zero at the gear mesh station to
+%   stiffness (in-lbf/rad). Set this to zero at the gear mesh station to
 %   force infinite mesh stiffness solution.
-% d_len - (OPTIONAL, NUMERIC VECTOR) length between masses and stiffness
+% d_axial - (OPTIONAL, NUMERIC VECTOR) length between masses and stiffness
 % i_station_skip - (OPTIONAL, INTEGER). Defaults to 1 which labels each
 %   station. Describes the spacing between station labels on plots.
 % y_max_tick_input - (OPTIONAL, NUMERIC). Defaults to -1. If greater than
 %   zero this is the maximum tick label for the y-axis on the mass-elastic
 %   diagram.
 % d_kt_ext - (OPTIONAL_KEYED, NUMERIC) Vector of external stiffness
-%   (in-lb/rad). Default is zero.
+%   (in-lbf/rad). Default is zero.
 % b_supr_degen (OPTIONAL_KEYED, LOGICAL). Defaults to true which
 %   removes the degenerate mode from the calculated natural frequencies if
 %   true. Set to false for systems with external stiffness to display all
@@ -47,9 +61,9 @@
 %   plot, including the degenerate mode and independent of b_supr_degen
 %   value.
 % d_damp_int - (OPTIONAL_KEYED, NUMERIC) Vector of internal damping
-%   (in-lb-s/rad). Defaults to zero.
+%   (in-lbf-s/rad). Defaults to zero.
 % d_damp_ext - (OPTIONAL_KEYED, NUMERIC) Vector of external damping
-%   (in-lb-s/rad). Defaults to zero.
+%   (in-lbf-s/rad). Defaults to zero.
 % d_obs - (OPTIONAL_KEYED, NUMERIC) Vector of observational measurements
 %   (1 = observed, otherwise not included in the "C" state space matrix.
 %   Default is all ones (all variables observed). variables are ordered as:
@@ -64,15 +78,17 @@
 % d_u_kt_ext (PARAMETER, POSITIVE SCALAR) - Uncertainty for the external 
 %   torsional stiffness vector. This has the same units as d_kt_ext 
 %   (absolute uncertainty)
+% i_n_sig_figs (PARAMETER, POSITIVE INT) - Defines the default number of 
+%    significant figures for the axis labels; defaults to 2.
 %
 % OUTPUT
 % h - (MATLAB FIGURE HANDLE) Handle to mode shape plot
-% d_eigvec - (NUMERIC MATRIX) - Matrix of top mode shapes (eigen vectors)
+% mat_eig_sorted - (NUMERIC MATRIX) - Matrix of top mode shapes (eigen vectors)
 %   where the rows correspond to station numbers and the columns to mode
 %   numbers. If b_supr_degen has been set to true the matrix will not
 %   includes degenerate mode. This should be false for systems coupled to
 %   inertia ground.
-% d_ft - (NUMERIC VECTOR) Vector with the natural frequency (CPM)
+% d_omega - (NUMERIC VECTOR) Vector with the natural frequency (CPM)
 %   corresponding to the mode shape in d_eigvec. Naming convention follows
 %   2529RS0011 to avoid naming collisions.
 % h_mass_elastic - (MATLAB FIGURE HANDLE) Handle to mass elastic diagram
@@ -84,22 +100,30 @@
 % d_damp_int - (OPTIONAL_KEYED, NUMERIC) Vector of internal damping. Values
 %   have units of (in-lb-s/rad). This vector defaults to zero. This vector
 %   is collapsed to account for branching in the system.
-% d_damp_ext - (OPTIONAL_KEYED, NUMERIC) Vector of external damping. The
+% d_damp_ext - (NUMERIC) Vector of external damping. The
 %   values have units of (in-lb-s/rad).  This vector defaults to zero.
 %   This vector is collapsed to account for branching in the system.
-% d_obs - (OPTIONAL_KEYED, NUMERIC) Vector of observational measurements
-%   (1 = observed, otherwise not included in the "C" state space matrix.
-%   Default is all ones (all variables observed). variables are ordered as:
-%   (?1, ?2, ... ?n, ?dot1, ?dot2, ... ?dotn). This vector is collapsed to
-%   account for branching in the system.
-%
+% d_obs - (NUMERIC) Vector of observational measurements
+%   (1 = observed, otherwise 0. Subsequent function use these values to 
+%   determine how to construct "C" state space matrix. Default is all ones 
+%   (all variables observed). variables are ordered as:
+%      (?1, ?2, ... ?n, ?dot1, ?dot2, ... ?dotn). 
+%   This function collapses the d_obs vector to account for branching in 
+%   the system.
+% d_omega_delR_plot - ( NUMERIC VECTOR ) - Uncertainties for each natural
+% frequency in units of radians/second. This has the same number of 
+% elements as d_omega.
 %
 % B. Howard
 % 2 Sep 2024
 %
-function [h_mode_shapes, mat_eig_sorted, d_ft, h_mass_elastic, d_MoIp,...
-    d_kt, d_damp_int, d_damp_ext, d_obs] = CalcFreeFreeTorsResp(d_MoIp,...
-    d_kt, varargin)
+function [h_mode_shapes, mat_eig_plot, d_omega, h_mass_elastic, d_MoIp,...
+    d_kt, d_damp_int, d_damp_ext, d_obs, d_omega_delR_plot] =...
+    CalcFreeFreeTorsResp(...
+    d_MoIp,...
+    d_kt,...
+    varargin...
+    )
 
 % Set the defaults
 d_default_len = ones(size(d_MoIp));
@@ -120,7 +144,7 @@ p = inputParser;
 % Define the inputs
 addRequired(p, 'd_MoIp', @isvector);
 addRequired(p, 'd_kt', @isvector);
-addOptional(p, 'd_len', d_default_len, @isvector)
+addOptional(p, 'd_axial', d_default_len, @isvector)
 addOptional(p, 'i_station_skip', i_default_station_skip, @isreal)
 addOptional(p, 'y_max_tick_input', d_default_y_max_tick_input, @isreal)
 addParameter(p, 'd_kt_ext', d_default_kt, @isvector)
@@ -136,13 +160,14 @@ addParameter(p, 'b_supr_out', false, @islogical)
 addParameter(p, 'd_u_MoIp', [], validNonNegNum);
 addParameter(p, 'd_u_kt', [], validNonNegNum);
 addParameter(p, 'd_u_kt_ext', [], validNonNegNum);
+addParameter(p, 'i_n_sig_figs', 2, @isscalar)
 
 parse(p, d_MoIp, d_kt, varargin{:});
 
-% Extract arguements
+% Extract arguments
 d_MoIp = p.Results.d_MoIp(:)';
 d_kt = p.Results.d_kt(:)';
-d_len = p.Results.d_len(:)';
+d_axial = p.Results.d_axial(:)';
 i_station_skip = p.Results.i_station_skip;
 y_max_tick_input = p.Results.y_max_tick_input;
 d_kt_ext = p.Results.d_kt_ext;
@@ -158,6 +183,7 @@ b_supr_out = p.Results.b_supr_out;
 d_u_MoIp = p.Results.d_u_MoIp(:)';
 d_u_kt = p.Results.d_u_kt(:)';
 d_u_kt_ext = p.Results.d_u_kt_ext(:)';
+i_n_sig_figs = p.Results.i_n_sig_figs;
 
 % Validate toolboxes
 assert( license('test', 'control_toolbox')==1,...
@@ -169,13 +195,13 @@ i_stat_nos=size( d_kt, 2 );
 % Validate uncertainty vector sizes
 i_seq_steps = 0;
 if ( ~isempty(d_u_MoIp) )
-    assert( length(d_u_MoIp) == i_stat_nos,...
+    assert( length(d_u_MoIp) == i_stat_nos,...d_axial_sum
         'd_u_MoIp must have the same number of elements as d_MoIp')
     assert( length(d_u_kt) == i_stat_nos,...
         'd_u_kt must have the same number of elements as d_kt')
     
     % Because models may not always have external stiffness, the user can
-    % skip the uncertianty for external stiffness
+    % skip the uncertainty for external stiffness
     if( isempty(d_u_kt_ext))
         d_u_kt_ext = zeros(size(d_u_MoIp));
     end
@@ -192,6 +218,9 @@ end
 if length(d_gear_ratio) < 1
     d_gear_ratio = ones(size(d_kt)) * -1;
 end
+
+% Scaling factor for the inertia symbols
+d_scale_fact_inert = 5;
 
 % Does the system have a gear?
 b_gear_present = false;
@@ -215,19 +244,25 @@ if b_gear_present
     % Extract the gear ratio
     r = d_gear_ratio(idx_gear);
 
-    % Case I - Treat gear as infinitely stiff, collapse system
+    % Case I - Treat gear as infinitely stiff, collapse branched system to
+    % a single system
     if d_kt(idx_gear) <= 0
 
-        % Consolidate the gearset into a single node
+        % Consolidate the gear set into a single node
         d_kt(idx_gear) = d_kt(idx_gear) + d_kt(idx_gear+1) / (r^2);
 
-        % Collapse the rest of the string, calculated reflected inertias
+        % Collapse the rest of the string
         for idx = (idx_gear+1):(i_stat_nos-1)
+            
+            % Calculate reflected properties
             d_kt(idx) = d_kt(idx+1)  / (r^2);
             d_MoIp(idx) = d_MoIp(idx+1)  / (r^2);
-            d_len(idx) = d_len(idx+1);
-            d_damp_int(idx) = d_damp_int(idx+1);
-            d_damp_ext(idx) = d_damp_ext(idx+1);
+            % TODO: Prior art for handling reflected damping
+            d_damp_int(idx) = d_damp_int(idx + 1) / (r^2);
+            d_damp_ext(idx) = d_damp_ext(idx + 1) / (r^2);
+
+            % Revise station numbers
+            d_axial(idx) = d_axial(idx+1);
             d_obs(idx) = d_obs(idx+1);
             d_obs(idx+i_stat_nos) = d_obs(idx+1+i_stat_nos);
 
@@ -242,7 +277,7 @@ if b_gear_present
         % remove the end points
         d_kt(end) = [];
         d_MoIp(end) = [];
-        d_len(end) = [];
+        d_axial(end) = [];
         d_damp_int(end) = [];
         d_damp_ext(end) = [];
         d_obs(i_stat_nos) = [];
@@ -252,6 +287,7 @@ if b_gear_present
         if ( i_seq_steps > 0 )
             d_u_MoIp(end) = [];
             d_u_kt(end) = [];
+            i_seq_steps = ( i_seq_steps - 1);
         end
 
         % Case II - Gear stiffness is present, do not collapse the system
@@ -261,12 +297,12 @@ if b_gear_present
         for idx = (idx_gear+1):i_stat_nos
             d_kt(idx) = d_kt(idx)  / (r^2);
             d_MoIp(idx) = d_MoIp(idx)  / (r^2);
+            % TODO: Prior art for handling reflected damping
+            d_damp_int(idx) = d_damp_int(idx) / (r^2);
+            d_damp_ext(idx) = d_damp_ext(idx) / (r^2);
+
             % Needed for plots later
             d_MoIp_inp(idx+1) = d_MoIp_inp(idx);
-            d_len(idx) = d_len(idx);
-            d_damp_int(idx) = d_damp_int(idx);
-            d_damp_ext(idx) = d_damp_ext(idx);
-            d_obs(idx) = d_obs(idx);
             d_obs(idx+i_stat_nos) = d_obs(idx+i_stat_nos);
         end
 
@@ -277,17 +313,19 @@ end
 i_stat_nos = size( d_kt, 2 );
 
 % Generate cumulative length
-d_len_sum = cumsum(d_len);
+d_axial_sum = cumsum(d_axial);
 
-% Harmonize units. Polar mass momement has units of in-lb-s^2 and converted
-% to m-N-s^2 for display.See "GeometricProperties.nb" for calculation of
-% constants.
-d_MoIp_convert = 0.11298;
+% Harmonize units. 
+% Polar mass moment has units of in-lb-s^2 and converted to m-N-s^2 for 
+% display. Constants from 2529RS0019, "Modeling Torsional Systems"
+d_MoIp_convert = (1129848290276167/10000000000000000);
 d_MoIp_si = d_MoIp * d_MoIp_convert;
 d_MoIp_in_si = d_MoIp_inp * d_MoIp_convert;
-d_kt_convert = 0.11298;
-d_kt_in_si = d_kt_inp * d_kt_convert;
 
+% Stiffness conversion. Input units are (in-lb/rad), convert to N-m/rad
+% Constants from 2529RS0019, "Modeling Torsional Systems"
+d_kt_convert = (1129848290276167/10000000000000000);
+d_kt_in_si = d_kt_inp * d_kt_convert;
 
 
 %%
@@ -299,14 +337,18 @@ d_A = FormA(d_MoIp, d_kt, d_kt_ext, i_stat_nos, b_supr_out);
 [mat_eigen, d] = eig(d_A);
 
 % Calculate the frequencies
-d_ft = sqrt( diag(-d) );
+d_omega = sqrt( diag(-d) );
 
 % Sort the frequencies
-[d_ft_sorted, ~] = sort(d_ft);
+[d_omega_sorted, idx_sorted] = sort(d_omega);
+
+% Sort the mode shapes
+mat_eig_sorted = mat_eigen(:, idx_sorted);
+clear idx_sorted
 
 %%
 % Perform the sequential perturbation for uncertainty analysis
-d_ft_delR = zeros( i_stat_nos, 1 );
+d_omega_delR = zeros( i_stat_nos, 1 );
 b_supr_out_pert = true;
 for idx_pert = 1:i_seq_steps
 
@@ -320,11 +362,15 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
-    
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
+    if( ~b_supr_out )
+        disp('d_omega_pert (Stiffness positive side)')
+        disp(d_omega_pert *30/pi)
+    end
+
     % Calculate the finite difference, positive side
-    d_delR_plus = (d_ft_pert - d_ft_sorted);
+    d_delR_plus = (d_omega_pert - d_omega_sorted);
 
     %----------------------------------------------------------------------
     % Negative side of the stiffness
@@ -335,15 +381,19 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
-    
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
+    if( ~b_supr_out )
+        disp('d_omega_pert (Stiffness negative side)')
+        disp(d_omega_pert *30/pi)
+    end
+
     % Calculate the finite difference, positive side
-    d_delR_neg = (d_ft_pert - d_ft_sorted);
+    d_delR_neg = (d_omega_pert - d_omega_sorted);
 
     %----------------------------------------------------------------------
     % Accumulate the difference
-    d_ft_delR = d_ft_delR +...
+    d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;
 
     %----------------------------------------------------------------------
@@ -356,11 +406,15 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
-    
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
+    if( ~b_supr_out )
+        disp('d_omega_pert (MoI positive side)')
+        disp(d_omega_pert *30/pi)
+    end
+
     % Calculate the finite difference, positive side
-    d_delR_plus = (d_ft_pert - d_ft_sorted);
+    d_delR_plus = (d_omega_pert - d_omega_sorted);
 
     %----------------------------------------------------------------------
     % Negative side of the polar mass uncertainty
@@ -371,15 +425,19 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
-    
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
+    if( ~b_supr_out )
+        disp('d_omega_pert (MoI negative side)')
+        disp(d_omega_pert *30/pi)
+    end
+
     % Calculate the finite difference, positive side
-    d_delR_neg = (d_ft_pert - d_ft_sorted);
+    d_delR_neg = (d_omega_pert - d_omega_sorted);
     
     %----------------------------------------------------------------------
     % Accumulate the difference
-    d_ft_delR = d_ft_delR +...
+    d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;
 
 
@@ -394,11 +452,11 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp, d_kt, d_kt_ext_pert, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
     
     % Calculate the finite difference, positive side
-    d_delR_plus = (d_ft_pert - d_ft_sorted);
+    d_delR_plus = (d_omega_pert - d_omega_sorted);
 
     %----------------------------------------------------------------------
     % Negative side of the external stiffness
@@ -410,20 +468,20 @@ for idx_pert = 1:i_seq_steps
     d_A_pert = FormA(d_MoIp, d_kt, d_kt_ext_pert, i_stat_nos,...
         b_supr_out_pert);
     [~, d_pert] = eig(d_A_pert);
-    d_ft_pert = sqrt( diag(-d_pert) );
-    d_ft_pert = sort(d_ft_pert);
+    d_omega_pert = sqrt( diag(-d_pert) );
+    d_omega_pert = sort(d_omega_pert);
     
     % Calculate the finite difference, positive side
-    d_delR_neg = (d_ft_pert - d_ft_sorted);
+    d_delR_neg = (d_omega_pert - d_omega_sorted);
 
     %----------------------------------------------------------------------
     % Accumulate the difference
-    d_ft_delR = d_ft_delR +...
+    d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;    
 end
 
 % Finally, take the square root of the sum of squares
-d_ft_delR = ( d_ft_delR .^ 0.5 );
+d_omega_delR = ( d_omega_delR .^ 0.5 );
 
 %%
 % Display the system
@@ -431,75 +489,74 @@ if( ~b_supr_out)
     disp('A matrix'); disp(d_A)
     disp('Eigenvalues'); disp(diag(d)')
     disp('Eigenvectors (each column is an eigenvector)'); disp(mat_eigen)
-    disp('Frequencies, d_ft'); disp(d_ft);
+    disp('Frequencies, d_omega'); disp(d_omega);
     disp('d'); disp(d)
-    disp('d_ftSorted'); disp(d_ft_sorted)
+    disp('d_omega_sorted'); disp(d_omega_sorted)
 end
 
 % Select the lowest modes for display
 if( i_stat_nos > i_mode_max )
 
     % Select modes to plot
-    d_ft_plot = d_ft_sorted(1:i_mode_max);
-    d_ft_delR_plot = d_ft_delR(1:i_mode_max);
+    d_omega_plot = d_omega_sorted(1:i_mode_max);
+    d_omega_delR_plot = d_omega_delR(1:i_mode_max);
     i_num_modes = i_mode_max;
 
 else
     
     % Display all modes
-    d_ft_plot = d_ft_sorted;
-    d_ft_delR_plot = d_ft_delR;
+    d_omega_plot = d_omega_sorted;
+    d_omega_delR_plot = d_omega_delR;
     i_num_modes = i_stat_nos;
 
 end
 
 % Initialize storage buffers
-mat_eig_sorted = zeros(i_stat_nos, i_num_modes);
+mat_eig_plot = zeros(i_stat_nos, i_num_modes);
+mat_eig_norm = zeros(i_stat_nos, i_num_modes);
 
-% Copy eigenvactors and values for the lowest modes.
+% Copy eigenvectors and values for the lowest modes.
 for idx_mode = (1:i_num_modes)
 
-    % Iterate over the station numbers
-    for idx_station = 1:i_stat_nos
-
-        % Select and scale the eigenvectors (mode shapes)
-        if( ( d_ft(idx_station) == d_ft_sorted(idx_mode) ) )
-
-            % Normalize curve by mapping the minimum value to -1 and the
-            % maximum value in the vector to +1 using point-slope (delta 
-            % is fixed at 2 for the normalized data).
-            d_vec_min = min( mat_eigen( :, idx_station ) );
-            d_vec_max = max( mat_eigen( :, idx_station ) );
-            d_vec_delta =  ( d_vec_max - d_vec_min );
-
-            % The degenerate mode results in a division by zero so avoid
-            % that case.
-            d_norm_slope = 1;
-            if( abs( d_vec_delta ) > 1e-6 )
-
-                d_norm_slope = ( 2.0 / d_vec_delta );
-            
-            end
-
-            % Store the specific vector
-            mat_eig_sorted(:, idx_mode) =...
-                ( mat_eigen(:,idx_station) - d_vec_min ) * d_norm_slope - 1;
-        end
-
-    end
+    % Calculate the Euclidean norm (the "2" in the vecnorm argument
+    % tells the code to calculate the 2-norm, length of the
+    % vector). The Euclidean is need to preserve: 
+    % - Relative amplitude across stations
+    % - zero crossings
+    % - Eigenvector direction
+    % - Orthogonality relationships
+    % - Modal assurance criterion (MAC) calculations
+    mat_eig_norm(:, idx_mode) = (...
+        (...
+            mat_eig_sorted(:,idx_mode) ./...
+            vecnorm(mat_eig_sorted(:,idx_mode), 2, 1)...
+        )...
+        );
+    
+    % To normalize for plots the code follows the convention
+    % outlined in API RP 684:
+    % "The system rotor mode shape for each natural frequency is a
+    % plot of relative angular deflection versus axial distance
+    % along the coupled rotors. These plots are typically
+    % normalized to unity based on the location of maximum angular
+    % deflection."
+    mat_eig_plot(:, idx_mode) = (...
+        mat_eig_norm(:, idx_mode) ./...
+        max(abs(mat_eig_norm(:, idx_mode)))...
+        );
 
 end
 
 % Remove the degenerate row
 if b_supr_degen
-    mat_eig_sorted(:,1) = [];
-    d_ft_plot(1) = [];
-    d_ft_delR_plot(1) = [];
+    mat_eig_plot(:,1) = [];
+    d_omega_plot(1) = [];
+    d_omega_delR_plot(1) = [];
     i_num_modes = i_num_modes-1;
 end
 
 % Just output the required modes, but in CPM
-d_ft = d_ft_plot.*30/pi;
+d_omega = d_omega_plot.*30/pi;
 
 %%
 % Plot the mass-elastic schematic and station numbers
@@ -542,7 +599,7 @@ if ~b_no_plots
         d_scale*y_max_tick/d_MoIp_convert, 5);
 
     % Station numbers
-    d_offset = d_len_sum(end)*0.05;
+    d_offset = d_axial_sum(end)*0.05;
 
     % Secondary left axis
     subplot(2,i_panes,1);
@@ -558,9 +615,13 @@ if ~b_no_plots
     else
         ylim([-y_max_USCS y_max_USCS])
     end
-    set(gca,'YTick',ytick_spaced_USCS);
-    set(gca,'color','none')
-    ytickformat('%,.0f')
+
+    % Revision, 12 Aug 2026
+    set(gca, ...
+        'YTick', ytick_spaced_USCS, ...
+        'YTickLabel',...
+        FormatSigFigs(ytick_spaced_USCS, i_n_sig_figs)...
+        );
 
     % Main plot
     subplot(2,i_panes,[ 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18]);
@@ -580,22 +641,32 @@ if ~b_no_plots
     d_coeff = polyfit(d_inertias, i_marker_range, 1);
 
     % Plot the driver string starting with points on top
-    d_len_plot = d_len_sum(1:idx_gear-1);
+    d_axial_plot = d_axial_sum(1:idx_gear-1);
     d_MoIp_plot = d_MoIp_si(1:idx_gear-1);
-    for idx = 1:length(d_len_plot)
+    for idx = 1:length(d_axial_plot)
 
         % Set marker size
-        d_mkr_size = polyval(d_coeff, d_MoIp_plot(idx));
+        d_mkr_size = (...
+            d_scale_fact_inert * polyval(d_coeff, d_MoIp_plot(idx))...
+            );
 
-        % top points
-        stem(d_len_plot(idx), d_MoIp_plot(idx), 'k',...
-            'filled', 'LineWidth', 1.1, 'MarkerSize', d_mkr_size,...
-            'LineStyle', '-', 'Marker', 'o');
+        % Upper point
+        plot(d_axial_plot(idx), +d_MoIp_plot(idx), '.k',...
+            'MarkerSize', d_mkr_size...
+            ); 
 
-        % Now plot the points on bottom
-        stem(d_len_plot(idx), -d_MoIp_plot(idx), '-k',...
-            'filled', 'LineWidth', 1.1, 'MarkerSize', d_mkr_size,...
-            'LineStyle', '-', 'Marker', 'o');
+        % Lower point
+        plot(d_axial_plot(idx), -d_MoIp_plot(idx), '.k',...
+            'MarkerSize', d_mkr_size...
+            );       
+        
+        % Connecting line for inertia masses
+        plot(...
+            [d_axial_plot(idx) d_axial_plot(idx)],...
+            [+d_MoIp_plot(idx) -d_MoIp_plot(idx)],...
+            '-k'...
+            )
+
     end
 
     % Plot the driven string
@@ -604,58 +675,81 @@ if ~b_no_plots
         % Driver gear inertia using the input values
         % Set marker size
         d_MoIp_plot = d_MoIp_in_si(idx_gear);
-        d_mkr_size = polyval(d_coeff, d_MoIp_plot);
-        stem(d_len_sum(idx_gear), d_MoIp_plot,...
-            '-k', 'filled', 'LineWidth',1.1, 'MarkerSize', d_mkr_size,...
-            'LineStyle', '-', 'Marker', 'o');
-        stem(d_len_sum(idx_gear), -d_MoIp_plot,...
-            '-k', 'filled', 'LineWidth',1.1, 'MarkerSize', d_mkr_size,...
-            'LineStyle', '-', 'Marker', 'o');
+        d_mkr_size = (...
+            d_scale_fact_inert * polyval(d_coeff, d_MoIp_plot)...
+            );
+
+        % Upper point
+        plot(d_axial_sum(idx_gear), +d_MoIp_plot, '.k',...
+            'MarkerSize', d_mkr_size...
+            ); 
+
+        % Lower point
+        plot(d_axial_sum(idx_gear), -d_MoIp_plot, '.k',...
+            'MarkerSize', d_mkr_size...
+            );    
+
+        % Connecting line for inertia masses
+        plot(...
+            [d_axial_sum(idx_gear) d_axial_sum(idx_gear)],...
+            [+d_MoIp_plot -d_MoIp_plot],...
+            '-k'...
+            )
 
         % Plot the driven string starting with the line connecting the
         % driven gear to the first inertia
-        plot(d_len_sum(idx_gear:end),...
-            -y_max*ones(size(d_len_sum(idx_gear:end))), '-k')
+        plot(d_axial_sum(idx_gear:(idx_gear+1)),...
+            -y_max*ones(size(d_axial_sum(idx_gear:(idx_gear+1)))), '-k')
 
-        % This is a pain - stem plots always start from zero, but the
-        % driven system is offset from axis so I have to revert to
-        % different plot commands. The MarkerSize is also interpreted
-        % differently for 'stem' and 'plot' commands so I have to scale the
-        % linear fit. a MarkerSize of 27 for 'plot' roughly corresponds to
-        % a MarkerSize of 6 for 'stem'
-        d_len_plot = d_len_sum(idx_gear:end);
-        for idx = 0:(length(d_len_plot)-1)
+
+        % Plot the gear driven train
+        d_axial_plot = d_axial_sum(idx_gear:end);
+        for idx = 0:(length(d_axial_plot)-1)
 
             % Set marker size
             d_MoIp_plot = d_MoIp_in_si(idx_gear+1+idx);
-            d_mkr_size = polyval(d_coeff, d_MoIp_plot);
+            d_mkr_size = (...
+                d_scale_fact_inert * polyval(d_coeff, d_MoIp_plot)...
+                );
 
-            plot(d_len_sum(idx_gear+idx), d_MoIp_plot - y_max,...
-                '.k', 'MarkerSize', d_mkr_size * 27/6);
-            plot(d_len_sum(idx_gear+idx), -d_MoIp_plot - y_max,...
-                '.k', 'MarkerSize', d_mkr_size * 27/6);
+            plot(d_axial_sum(idx_gear+idx), d_MoIp_plot - y_max,...
+                '.k', 'MarkerSize', d_mkr_size);
+            plot(d_axial_sum(idx_gear+idx), -d_MoIp_plot - y_max,...
+                '.k', 'MarkerSize', d_mkr_size);
 
         end
 
         % Vertical lines for the driven string inertial elements
-        nConnect = length(d_len_sum(idx_gear:end));
+        nConnect = length(d_axial_sum(idx_gear:end));
         for idx = idx_gear:((nConnect+idx_gear)-1)
-            plot( [d_len_sum(idx) d_len_sum(idx)],...
+            plot( [d_axial_sum(idx) d_axial_sum(idx)],...
                 [-y_max -y_max+d_MoIp_in_si(idx+1)], '-k')
-            plot( [d_len_sum(idx) d_len_sum(idx)],...
+            plot( [d_axial_sum(idx) d_axial_sum(idx)],...
                 [-y_max -y_max-d_MoIp_in_si(idx+1)], '-k')
         end
 
         % Connector between driver and driven string
-        plot( [d_len_sum(idx_gear) d_len_sum(idx_gear)],...
+        plot( [d_axial_sum(idx_gear) d_axial_sum(idx_gear)],...
             [-y_max 0], '-.k')
 
 
     else
-        stem(d_len_sum(idx_gear), d_MoIp_si(idx_gear),...
-            '-k', 'filled', 'LineWidth',1.1);
-        stem(d_len_sum(idx_gear), -d_MoIp_si(idx_gear),...
-            '-k', 'filled', 'LineWidth',1.1);
+
+        % Closed dots for the MoIs
+        plot(d_axial_sum(idx_gear), +d_MoIp_si(idx_gear), '.k',...
+            'MarkerSize', d_mkr_size...
+            ); 
+
+        plot(d_axial_sum(idx_gear), -d_MoIp_si(idx_gear), '.k',...
+            'MarkerSize', d_mkr_size...
+            );  
+
+        % Connecting line
+        plot(...
+            [d_axial_sum(idx_gear) d_axial_sum(idx_gear)],...
+            [+d_MoIp_si(idx_gear) -d_MoIp_si(idx_gear)],...
+            '-k'...
+            )        
     end
 
     ylabel('\bfI\rm_p, (m-N-s^2)')
@@ -664,10 +758,17 @@ if ~b_no_plots
     else
         ylim([-y_max y_max])
     end
-    set(gca,'YTick',ytick_spaced);
-    ytickformat('%,.0f')
-    ylimfinal = ylim;
 
+    % Revised, 12 Aug 2026
+    % Was fixed, but that did not work for small values so it now scales
+    % the label format to the value magnitude.
+    set(gca, ...
+        'YTick', ytick_spaced, ...
+        'YTickLabel',...
+        FormatSigFigs(ytick_spaced, i_n_sig_figs)...
+        );
+
+    ylimfinal = ylim;    
     yyaxis right
 
     % Skipping the mesh stiffness
@@ -685,10 +786,10 @@ if ~b_no_plots
     for idx = 1:length(d_kt)
 
         if d_kt(idx)>0
-            d_x_bar = ( d_len_sum(idx+1) - d_len_sum(idx) ) / 2;
+            d_x_bar = ( d_axial_sum(idx+1) - d_axial_sum(idx) ) / 2;
             d_y_rect = d_kt_in_si(idx);
             i_spring_elements = 7;
-            d_x_start = d_len_sum(idx)+d_x_bar*0.5;
+            d_x_start = d_axial_sum(idx)+d_x_bar*0.5;
             x_coords = linspace(0,d_x_bar,i_spring_elements);
             x_coords(1) = (x_coords(2) - x_coords(1))/2;
             x_coords(end) = x_coords(end) - x_coords(1);
@@ -700,11 +801,11 @@ if ~b_no_plots
             if (idx >= idx_gear && b_gear_present)
                 dKoffset = (y_max*(y_max_K/max(ylimfinal)));
             end
-            plot([d_len_sum(idx) x_coords(1)], [0 0]-dKoffset, '-k')
+            plot([d_axial_sum(idx) x_coords(1)], [0 0]-dKoffset, '-k')
             plot(x_coords,...
                 [0 d_y_rect -d_y_rect d_y_rect -d_y_rect d_y_rect 0]-dKoffset, '-k',...
                 'LineWidth',0.8)
-            plot([x_coords(end) d_len_sum(idx + 1) ], [0 0]-dKoffset, '-k')
+            plot([x_coords(end) d_axial_sum(idx + 1) ], [0 0]-dKoffset, '-k')
         end
     end
     d_kt(idx_gear) = dTempK;
@@ -714,11 +815,18 @@ if ~b_no_plots
     ylabel('\bfk\rm, (m-N/rad)')
     ylim([-y_max_K y_max_K])
     ytick_spaced_K = linspace(-y_max_K , y_max_K , 5);
-    set(gca,'YTick',ytick_spaced_K);
+    % Revision, 11 Aug 2026
+    % Moving away from fixed formatting structures
+    set(gca, ...
+        'YTick', ytick_spaced_K, ...
+        'YTickLabel',...
+        FormatSigFigs(ytick_spaced_K, i_n_sig_figs)...
+        );    
+    % set(gca,'YTick',ytick_spaced_K);
 
     % Label the x-axis and ticks
-    set_x_tick_labels(d_len_sum, i_stat_nos, i_station_skip, b_supr_out)
-    xlim([0-d_offset d_len_sum(end)+d_offset]);
+    set_x_tick_labels(d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
+    xlim([0-d_offset d_axial_sum(end)+d_offset]);
 
     % Schematic title
     title('Lumped Parameter Model Schematic')
@@ -734,23 +842,52 @@ if ~b_no_plots
     ax.XColor = 'none';
     ylabel({'\bfk\rm, (in-lb/rad)' 'Stiffness'})
     ylim([-y_max_K/d_kt_convert y_max_K/d_kt_convert])
-    set(gca,'YTick',ytick_spaced_K/d_kt_convert);
+    set(gca,'YTick', ( ytick_spaced_K / d_kt_convert ) );
+    
+    % Revision, 11 Aug 2026
+    % Moving away from fixed formatting structures
+    set(gca, ...
+        'YTick', ytick_spaced_K/d_kt_convert, ...
+        'YTickLabel',...
+        FormatSigFigs(ytick_spaced_K/d_kt_convert, i_n_sig_figs)...
+        );
     set(gca,'color','none')
-    ytickformat('%,.1f')
 
     % Create the plot for the schematic
     subplot(2,i_panes,[ 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38]);
 
-    L_rotor = [0 d_len_sum];
+    L_rotor = [0 d_axial_sum];
     d_dia = d_MoIp_inp.^0.25;
     d_dia = d_dia/max(d_dia);
     d_dia = [d_dia d_dia(end)];
-    stairs(L_rotor(1:idx_gear+1), [d_dia(1:idx_gear) d_dia(idx_gear)], 'k')
+
+    % Create the upper portion of the driven normalized diameter
+    stairs(...
+        L_rotor(1:idx_gear+1),...
+        [d_dia(1:idx_gear) d_dia(idx_gear)], ...
+        'k'...
+        )
     hold on
     grid on
-    stem(L_rotor(1:idx_gear+1), [d_dia(1:idx_gear) d_dia(idx_gear)], 'k','Marker','none')
-    stairs(L_rotor(1:idx_gear+1), -[d_dia(1:idx_gear) d_dia(idx_gear)], 'k')
-    stem(L_rotor(1:idx_gear+1), -[d_dia(1:idx_gear) d_dia(idx_gear)], 'k','Marker','none')
+    stem(...
+        L_rotor(1:idx_gear+1),...
+        [d_dia(1:idx_gear) d_dia(idx_gear)],...
+        'k',...
+        'Marker','none'...
+        )
+    
+    % Create the lower portion of the driven normalized diameter
+    stairs(...
+        L_rotor(1:idx_gear+1),...
+        -[d_dia(1:idx_gear) d_dia(idx_gear)],...
+        'k'...
+        )
+    stem(...
+        L_rotor(1:idx_gear+1),...
+        -[d_dia(1:idx_gear) d_dia(idx_gear)],...
+        'k',...
+        'Marker','none'...
+        )    
 
     % Handle the gear
     if (b_gear_present)
@@ -760,7 +897,7 @@ if ~b_no_plots
         stairs(L_rotor(idx_gear:end), -d_dia(idx_gear+1:end) - 2, 'k')
 
         % Vertical lines for the driven string
-        nConnect = length(d_len_sum(idx_gear:end));
+        nConnect = length(d_axial_sum(idx_gear:end));
         for idx = idx_gear:(nConnect+idx_gear)
             plot( [L_rotor(idx) L_rotor(idx)],...
                 [-2 -2+d_dia(idx+1)], '-k')
@@ -770,8 +907,8 @@ if ~b_no_plots
     end
 
     % Label the x-axis and ticks
-    set_x_tick_labels(d_len_sum, i_stat_nos, i_station_skip, b_supr_out)
-    xlim([0-d_offset d_len_sum(end)+d_offset]);
+    set_x_tick_labels(d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
+    xlim([0-d_offset d_axial_sum(end)+d_offset]);
 
 
     % y-axis limits and labels
@@ -781,7 +918,7 @@ if ~b_no_plots
     end
     ylabel('Normalized Equivalent Diameter')
 
-    title('Station number schematic')
+    title('Normalized Equivalent Diameter Schematic')
 
     if length(str_plot_file) > 1
         set(h_mass_elastic, 'PaperOrientation', 'portrait');
@@ -796,29 +933,130 @@ end
 %%
 % Plot the mode shapes
 if ~b_no_plots
+
+    % Define the line thickness for the mode shape
+    d_mode_line_thk = 2.0;
+    d_mode_marker_size = 12;
+    
+    % Defines the height of the markers at the zero-axis
+    d_zero_rad = 0.07;
+    
+    % Define the default number of ellipses
+    i_n_ellipses = 13;
+
+    % Instantiate the figure
     h_mode_shapes = figure('Name', 'Mode Shape', 'position',[1 1 1000 600]);
 
+    % Iterate over the modes and create the plot
     for idx_mode=1:i_num_modes
 
         % Create the plot and put the mode outline on the plot
-        subplot(i_num_modes,1,idx_mode)
+        subplot(...
+            i_num_modes,...
+            1,...
+            idx_mode...
+            )
 
-        plot(d_len_sum(1:idx_gear), mat_eig_sorted(1:idx_gear,idx_mode), 'k');
+        % Extract the values used to create the plot
+        d_x = d_axial_sum(1:idx_gear);
+        d_y = mat_eig_plot(1:idx_gear,idx_mode);
+        assert( length(d_x) == length(d_y),...
+            'Must have the same number of points in the axial and eigenvector')
+        
+        % Center of the mode shape
+        plot(...
+            d_x,...
+            d_y,...
+            'k',...
+            'LineWidth', d_mode_line_thk...
+            );
         hold on
         grid on
 
-        % Plot the dots
-        plot(d_len_sum(1:idx_gear), mat_eig_sorted(1:idx_gear,idx_mode),'.k','MarkerSize',12);
+        % Plot lines at the approximate zero locations
+        sign_modes = sign(d_y(1:end-1).*d_y(2:end));
+        idx_zeros = find(sign_modes < 1);
+        if( ~isempty(idx_zeros))
+
+            % Iterate over the nodes that have crossings
+            for idx_xing = 1:length(idx_zeros)
+                
+                % Locate the x-coordinate for the zero crossing
+                d_x_zero = interp1(...
+                    d_y(idx_xing:idx_xing+1),...
+                    d_x(idx_xing:idx_xing+1),...
+                    0.0...
+                    );
+
+                % Plot a segment line there
+                plot(...
+                    [d_x_zero d_x_zero],...
+                    [-d_zero_rad +d_zero_rad],...
+                    'k'...
+                    )
+            end
+            clear idx_xing d_x_zero
+        end
+        
+        % Plot the dots at the stations
+        plot(...
+            d_x,...
+            d_y,...
+            '.k',...
+            'MarkerSize', d_mode_marker_size...
+            );
 
         % Driven string
         if( b_gear_present )
-            plot(d_len_sum(idx_gear:end), mat_eig_sorted(idx_gear:end,idx_mode)-0.1, 'k');
-            plot(d_len_sum(idx_gear:end), mat_eig_sorted(idx_gear:end,idx_mode)-0.1,...
-                '.k','MarkerSize',12);
+
+            % Extract the values used to create the plot
+            d_x_gear = d_axial_sum(idx_gear:end);
+            d_y_gear = ( mat_eig_plot(idx_gear:end,idx_mode) - 0.1 );
+            assert( length(d_x_gear) == length(d_y_gear),...
+                'Must have the same number of points in the axial and eigenvector')
+
+            % Create the lines for the mode shape
+            plot(...
+                d_x_gear,...
+                d_y_gear,...
+                'k',...
+                'LineWidth', d_mode_line_thk...
+                );
+            plot(...
+                d_x_gear,...
+                d_y_gear,...
+                '.k',...
+                'MarkerSize', d_mode_marker_size...
+                );
+
+            % Render the twist symbols for the driven train
+            h_axes = gca;
+
+            % Skip ellipse for the degenerate mode
+            if( ~( (idx_mode == 1) && ~b_supr_degen) )
+                PlotTorsionalModeEllipses(...
+                    h_axes,...
+                    d_x_gear,...
+                    d_y_gear,...
+                    i_n_ellipses)
+            end
+            clear d_x_gear d_y_gear 
+
         end
 
+        % Conjure up the twist symbols for the driver train
+        h_axes = gca;  
+        if( ~( (idx_mode == 1) && ~b_supr_degen) )
+            PlotTorsionalModeEllipses(...
+                h_axes,...
+                d_x,...
+                d_y,...
+                i_n_ellipses)
+        end
+        clear d_x d_y
+
         % Label the x-axis and ticks
-        set_x_tick_labels(d_len_sum, i_stat_nos, i_station_skip, b_supr_out)
+        set_x_tick_labels(d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
 
         % Label the y-axis and set limits
         ylabel('Mode amplitude');
@@ -836,15 +1074,15 @@ if ~b_no_plots
         % Create the mode frequency labels in hertz and CPM
         str_uncert_hz = '      ';
         if ( i_seq_steps > 0 )
-            str_uncert_hz = [' ± ' num2str(d_ft_delR_plot(idx_mode)/(2*pi), '%5.3f') ' Hz      '];
+            str_uncert_hz = [' ± ' num2str(d_omega_delR_plot(idx_mode)/(2*pi), '%5.3f') ' Hz      '];
         end
         str_uncert_cpm = '';
         if ( i_seq_steps > 0 )
-            str_uncert_cpm = [' ± ' num2str(d_ft_delR_plot(idx_mode)*(30/pi), '%5.1f') ' CPM'];
+            str_uncert_cpm = [' ± ' num2str(d_omega_delR_plot(idx_mode)*(30/pi), '%5.1f') ' CPM'];
         end
-        str_mode_freq = [ num2str( d_ft_plot(idx_mode)/(2*pi), '%4.2f') ' Hz'...
+        str_mode_freq = [ num2str( d_omega_plot(idx_mode)/(2*pi), '%4.2f') ' Hz'...
             str_uncert_hz...
-            num2str( d_ft_plot(idx_mode)*(30/pi), '%4.1f') ' CPM'...
+            num2str( d_omega_plot(idx_mode)*(30/pi), '%4.1f') ' CPM'...
             str_uncert_cpm];
         tx = text(1, h1(2)+0.05, str_mode_freq, 'Units','Normalized',...
             'FontWeight', 'bold');
@@ -868,6 +1106,8 @@ if ~b_no_plots
         saveas(h_mode_shapes, [str_plot_file '_mode_shapes'], 'png')
     end
 
+    clear d_zero_rad d_x d_y sign_modes idx_zeros
+    clear d_mode_line_thk d_mode_marker_size
 else
     h_mode_shapes = [];
 end
@@ -937,5 +1177,380 @@ str_x_tick_label = string(1:N);
 str_x_tick_label(1:1:N) = ' ';
 str_x_tick_label(i_station_skip:i_station_skip:N) = string(i_station_skip:i_station_skip:N);
 set(gca,'XTickLabels', str_x_tick_label)
+
+return
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% INPUT
+% h_axes          (REQUIRED, AXES) Axes containing the ellipse.
+%
+% d_xc            (REQUIRED, DOUBLE) X coordinate of the ellipse center
+%                  in axes data units.
+%
+% d_yc            (REQUIRED, DOUBLE) Y coordinate of the ellipse center
+%                  in axes data units.
+%
+% d_a             (REQUIRED, POSITIVE DOUBLE) Vertical semi-axis of the
+%                  ellipse in y-axis data units.
+%
+% d_b             (REQUIRED, POSITIVE DOUBLE) Horizontal semi-axis of the
+%                  ellipse in x-axis data units.
+%
+% d_t             (REQUIRED, DOUBLE) Parametric angular location of the
+%                  arrowhead on the ellipse in radians.
+%
+% d_direction     (REQUIRED, DOUBLE) Arrow direction. A positive value
+%                  follows increasing ellipse parameter t; a negative
+%                  value reverses the direction.
+%
+% d_px_per_x      (REQUIRED, POSITIVE DOUBLE) Number of display pixels per
+%                  x-axis data unit.
+%
+% d_px_per_y      (REQUIRED, POSITIVE DOUBLE) Number of display pixels per
+%                  y-axis data unit.
+%
+% d_head_length   (REQUIRED, POSITIVE DOUBLE) Arrowhead length in pixels.
+%
+% d_head_width    (REQUIRED, POSITIVE DOUBLE) Arrowhead width in pixels.
+%
+% OUTPUT
+% None.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function AddEllipseArrowHead(...
+    h_axes,...
+    d_xc,...
+    d_yc,...
+    d_a,...
+    d_b,...
+    d_t,...
+    d_direction,...
+    d_px_per_x,...
+    d_px_per_y,...
+    d_head_length,...
+    d_head_width)
+
+    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    % Calculate arrow tip position on ellipse.
+    d_x_tip = d_xc + d_b * sin(d_t);
+    d_y_tip = d_yc + d_a * cos(d_t);
+
+    % Calculate tangent vector in data coordinates.
+    d_dx = d_b * cos(d_t);
+    d_dy = -d_a * sin(d_t);
+
+    % Convert tangent to screen coordinates.
+    d_dx_px = d_dx * d_px_per_x;
+    d_dy_px = d_dy * d_px_per_y;
+
+    % Apply desired direction.
+    d_dx_px = d_direction * d_dx_px;
+    d_dy_px = d_direction * d_dy_px;
+
+    % Normalize tangent in screen coordinates.
+    d_mag = hypot(d_dx_px, d_dy_px);
+
+    d_u_x = d_dx_px / d_mag;
+    d_u_y = d_dy_px / d_mag;
+
+    % Unit vector perpendicular to tangent.
+    d_n_x = -d_u_y;
+    d_n_y =  d_u_x;
+
+    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    % Construct triangular arrowhead in screen-pixel coordinates.
+    %
+    %                       tip
+    %                        *
+    %                       / \
+    %                      /   \
+    %                     *-----*
+    %
+
+    d_base_x = -d_head_length * d_u_x;
+    d_base_y = -d_head_length * d_u_y;
+
+    d_half_width = d_head_width / 2;
+
+    d_x1_px = ...
+        d_base_x + d_half_width * d_n_x;
+
+    d_y1_px = ...
+        d_base_y + d_half_width * d_n_y;
+
+    d_x2_px = ...
+        d_base_x - d_half_width * d_n_x;
+
+    d_y2_px = ...
+        d_base_y - d_half_width * d_n_y;
+
+    % Convert arrowhead offsets back to data coordinates.
+    d_x_patch = [...
+        d_x_tip,...
+        d_x_tip + d_x1_px / d_px_per_x,...
+        d_x_tip + d_x2_px / d_px_per_x...
+        ];
+
+    d_y_patch = [...
+        d_y_tip,...
+        d_y_tip + d_y1_px / d_px_per_y,...
+        d_y_tip + d_y2_px / d_px_per_y...
+        ];
+
+    % Draw solid arrowhead.
+    patch(...
+        h_axes,...
+        d_x_patch,...
+        d_y_patch,...
+        'k',...
+        'EdgeColor', 'k'...
+        );
+
+return
+
+function PlotTorsionalModeEllipses(...
+    h_axes,...
+    d_x,...
+    d_y,...
+    i_n_ellipses)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Copyright 2026 Robot Squirrel Productions.
+%
+% Confidential and proprietary computer code and data.
+%
+% All rights reserved. This computer code is proprietary to Robot Squirrel
+% Productions and/or its affiliate(s) and may be covered by patents. It
+% may not be used, disclosed, modified, transferred, or reproduced without
+% prior written consent.
+%
+% ABOUT
+% Plots elliptical shaft cross sections along a torsional mode shape to
+% provide a visual indication of rotational displacement. The ellipse
+% height is proportional to the absolute normalized mode amplitude, while
+% the ellipse width is corrected for the displayed axes aspect ratio.
+%
+% Each ellipse includes a filled tangent arrowhead indicating the direction
+% of rotation. Positive and negative mode amplitudes produce opposite
+% arrow directions.
+%
+% When the model contains more than 20 stations, the function selects an
+% approximately evenly spaced subset of stations to prevent the ellipses
+% from obscuring the underlying mode shape.
+%
+% This function requires AddEllipseArrowHead().
+%
+% EXAMPLES
+% PlotTorsionalModeEllipses(gca, d_x, d_y);
+%
+% PlotTorsionalModeEllipses(gca, d_x, d_y, 10);
+%
+% INPUT
+% h_axes          (REQUIRED, AXES) Axes containing the torsional mode
+%                 shape.
+%
+% d_x             (REQUIRED, NUMERIC VECTOR) X coordinates of the rotor
+%                 stations. Values must be monotonically increasing.
+%
+% d_y             (REQUIRED, NUMERIC VECTOR) Normalized torsional mode
+%                 amplitudes corresponding to d_x.
+%
+% i_n_ellipses    (OPTIONAL, POSITIVE INTEGER) Approximate number of
+%                 ellipses displayed when more than 20 stations exist.
+%                 Default is 13.
+%
+% OUTPUT
+% None.
+%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%% Parse the inputs
+
+p = inputParser;
+
+addRequired(...
+    p,...
+    'h_axes',...
+    @(x) isgraphics(x, 'axes'));
+
+addRequired(...
+    p,...
+    'd_x',...
+    @(x) isnumeric(x) && isvector(x) && all(isfinite(x)));
+
+addRequired(...
+    p,...
+    'd_y',...
+    @(x) isnumeric(x) && isvector(x) && all(isfinite(x)));
+
+addOptional(...
+    p,...
+    'i_n_ellipses',...
+    13,...
+    @(x) isnumeric(x) && isscalar(x) && ...
+    isfinite(x) && x > 0 && fix(x) == x);
+
+parse(...
+    p,...
+    h_axes,...
+    d_x,...
+    d_y,...
+    i_n_ellipses);
+
+%% Validate the input vectors
+
+if length(d_x) ~= length(d_y)
+
+    error(...
+        'PlotTorsionalModeEllipses:VectorSizeMismatch',...
+        'd_x and d_y must contain the same number of elements.');
+
+end
+
+if any(diff(d_x) <= 0)
+
+    error(...
+        'PlotTorsionalModeEllipses:NonmonotonicStations',...
+        'd_x must contain monotonically increasing station locations.');
+
+end
+
+%% Initialize the ellipse geometry
+
+d_deg_step = 5;
+
+d_ellipse_pts = deg2rad(...
+    0:d_deg_step:225);
+
+d_ellipse_pts_end = deg2rad(...
+    315:d_deg_step:360);
+
+%% Calculate axes display scaling
+
+% Force MATLAB to finish laying out the axes.
+drawnow
+
+% Save the original axes units.
+str_units_old = h_axes.Units;
+
+% Get the inner axes dimensions in pixels.
+h_axes.Units = 'pixels';
+d_pos = h_axes.InnerPosition;
+
+% Restore the original axes units.
+h_axes.Units = str_units_old;
+
+% Calculate pixels per data unit.
+d_px_per_x = ...
+    d_pos(3) / diff(h_axes.XLim);
+
+d_px_per_y = ...
+    d_pos(4) / diff(h_axes.YLim);
+
+% Select stations at which to plot ellipses
+
+i_stat_nos = length(d_x);
+
+i_idx_ellipse = 1:i_stat_nos;
+
+% Reduce the number of ellipses for models with many stations.
+if i_stat_nos > 20
+
+    % Define evenly distributed target x coordinates.
+    d_x_target = linspace(...
+        min(d_x),...
+        max(d_x),...
+        i_n_ellipses);
+
+    % Select the actual station nearest each target location.
+    i_idx_ellipse = interp1(...
+        d_x,...
+        1:i_stat_nos,...
+        d_x_target,...
+        'nearest');
+
+    i_idx_ellipse = ...
+        round(unique(i_idx_ellipse));
+
+    % Always include the first and last stations.
+    i_idx_ellipse = unique([...
+        1,...
+        i_idx_ellipse,...
+        i_stat_nos]);
+
+end
+
+% Plot the ellipses
+
+% Preserve the original hold state.
+b_hold = ishold(h_axes);
+
+hold(h_axes, 'on');
+
+for idx_ell = i_idx_ellipse
+
+    % Vertical semi-major axis in y-data units.
+    d_a = abs(d_y(idx_ell));
+
+    % Do not draw a degenerate ellipse at a torsional node.
+    if d_a == 0
+        continue
+    end
+
+    % Horizontal semi-minor axis corrected for display scaling.
+    d_b = ...
+        (d_a / sqrt(4)) * ...
+        (d_px_per_y / d_px_per_x);
+
+    % Plot the first portion of the ellipse.
+    plot(...
+        h_axes,...
+        d_x(idx_ell) + ...
+        d_b * sin(d_ellipse_pts),...
+        d_a * cos(d_ellipse_pts),...
+        '-k');
+
+    % Plot the second portion of the ellipse.
+    plot(...
+        h_axes,...
+        d_x(idx_ell) + ...
+        d_b * sin(d_ellipse_pts_end),...
+        d_a * cos(d_ellipse_pts_end),...
+        '-k');
+
+    % Determine the arrow direction
+
+    d_direction = sign(d_y(idx_ell));
+
+    if d_direction > 0
+
+        d_t_arrow = deg2rad(225);
+
+    else
+
+        d_t_arrow = deg2rad(315);
+
+    end
+
+    % Add the arrowhead
+
+    AddEllipseArrowHead(...
+        h_axes,...
+        d_x(idx_ell),...
+        0.0,...
+        d_a,...
+        d_b,...
+        d_t_arrow,...
+        d_direction,...
+        d_px_per_x,...
+        d_px_per_y,...
+        5.0 + 5.0 * d_a,...
+        3.5 + 3.5 * d_a);
+
+end
+
+% Restore the axes
+
+if ~b_hold
+    hold(h_axes, 'off');
+end
 
 return

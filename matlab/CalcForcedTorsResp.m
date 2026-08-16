@@ -6,6 +6,14 @@
 %          (  ^_^  )
 %             \_/_
 %
+% Confidential and proprietary computer code and data.
+%
+% Copyright 2026 Robot Squirrel Productions.  All rights reserved. This
+% computer code is proprietary to Robot Squirrel Productions and/or its
+% affiliate(s) and may be covered by patents. It may not be used,
+% disclosed, modified, transferred, or reproduced without prior written
+% consent.
+%
 % ABOUT
 % Full torsional analysis of a string with internal and external damping.
 % The model outputs free-free as well as forced-free response. The code
@@ -33,7 +41,7 @@
 % d_kt (REQUIRED, NUMERIC VECTOR) - Vector with torsional
 %   stiffness (in-lb/rad). Set this to zero at the gear mesh station to
 %   force infinite mesh stiffness solution.
-% d_len (OPTIONAL, NUMERIC VECTOR) - distance between masses and stiffness.
+% d_axial (OPTIONAL, NUMERIC VECTOR) - distance between masses and stiffness.
 %   Also used to set horizontal scaling when plotting out station numbers.
 % d_damp_int (OPTIONAL, NUMERIC) - Vector of internal damping 
 %   (in-lb-s/rad). Defaults to zero.
@@ -71,6 +79,9 @@
 % d_u_kt_ext (PARAMETER, POSITIVE SCALAR) - Uncertainty for the external 
 %   torsional stiffness vector. This has the same units as d_kt_ext 
 %   (absolute uncertainty)
+% b_verbose (PARAMETER, LOGICAL). Defaults to false. Set to true to
+%   display the assembled state-space matrices (observation vector, C,
+%   and D) to the command window.
 %
 % OUTPUT
 % h_plot - (MATLAB FIGURE HANDLE) Handle to mode shape plot
@@ -124,7 +135,7 @@ validNonNegNum = @(x) assert(isnumeric(x) && all(x >= 0),...
 p = inputParser;
 addRequired(p, 'd_MoIp', @isvector);
 addRequired(p, 'd_kt', @isvector);
-addOptional(p, 'd_len', d_default_len, @isvector)
+addOptional(p, 'd_axial', d_default_len, @isvector)
 addOptional(p, 'd_damp_int', d_default_damp_int, @isvector)
 addOptional(p, 'd_damp_ext', d_default_damp_ext, @isvector)
 addOptional(p, 'd_obs', d_default_obs, @isvector)
@@ -139,17 +150,19 @@ addParameter(p, 'i_mode_max', 4, @isnumeric);
 addParameter(p, 'd_u_MoIp', [], validNonNegNum);
 addParameter(p, 'd_u_kt', [], validNonNegNum);
 addParameter(p, 'd_u_kt_ext', [], validNonNegNum);
+addParameter(p, 'b_verbose', false, @islogical);
 
-% Instatiate the parser and process the inputs
+% Instantiate the parser and process the inputs
 parse(p, d_MoIp, d_kt, varargin{:});
 
 % Normalize vector orientation
 d_MoIp = d_MoIp(:)';
 d_kt = d_kt(:)';
 
-% Extract optional arguements
-d_len = p.Results.d_len;
-d_len = d_len(:)';
+% Extract optional arguments
+% Extract optional arguments
+d_axial = p.Results.d_axial;
+d_axial = d_axial(:)';
 d_damp_int = p.Results.d_damp_int;
 d_damp_ext = p.Results.d_damp_ext;
 d_obs = p.Results.d_obs;
@@ -164,6 +177,7 @@ i_mode_max = p.Results.i_mode_max;
 d_u_MoIp = p.Results.d_u_MoIp;
 d_u_kt = p.Results.d_u_kt;
 d_u_kt_ext = p.Results.d_u_kt_ext;
+b_verbose = p.Results.b_verbose;
 
 % Validate dependencies
 assert( license('test', 'control_toolbox')==1,...
@@ -173,32 +187,37 @@ assert( license('test', 'control_toolbox')==1,...
 i_pmm = length(d_MoIp);
 assert(length(d_obs) == 2*i_pmm, 'Not enough observation values in O')
 
+% Validate the axial station positions
+if( b_verbose)
+    disp(d_axial)
+end
+
 % Free-free response. This also re-structures polar mass moments (J) and
 % torsional stiffness (K) for branched systems. For this reason we have to
 % perform counts below.
-disp(d_len)
 [h_plot, d_eigvec, d_ft, h_mass_elastic, d_MoIp, d_kt,...
     d_damp_int, d_damp_ext, d_obs] = CalcFreeFreeTorsResp(d_MoIp,...
-    d_kt, d_len, i_station_skip, y_max_tick_input,...
+    d_kt, d_axial, i_station_skip, y_max_tick_input,...
     'd_kt_ext', d_kt_ext, 'b_supr_degen', b_supr_degen,...
     'b_no_plots', b_no_plots, 'str_plot_file', str_plot_file,...
     'd_gear_ratio', d_gear_ratio, 'i_mode_max', i_mode_max,...
     'd_damp_int', d_damp_int, 'd_damp_ext', d_damp_ext, 'd_obs', d_obs,...
-    'd_u_MoIp', d_u_MoIp, 'd_u_kt', d_u_kt, 'd_u_kt_ext', d_u_kt_ext);
+    'd_u_MoIp', d_u_MoIp, 'd_u_kt', d_u_kt, 'd_u_kt_ext', d_u_kt_ext,...
+    'b_supr_out', ~b_verbose);
 
 % Validate the collapse of branched system was successful
 i_pmm = length(d_MoIp);
 i_obs = length(d_obs(d_obs==1));
 assert(length(d_obs) == 2*i_pmm, 'Not enough observation values in O')
 
-% Assemble the state-space matrixes where the matrices are defined as:
+% Assemble the state-space matrices where the matrices are defined as:
 A = zeros(2*i_pmm, 2*i_pmm);
 B = zeros(2*i_pmm, i_pmm);
 C = eye(2*i_pmm, 2*i_pmm);
 D = zeros(i_obs, i_pmm);
 
 %%
-% Contruct the A matrix
+% Construct the A matrix
 %
 % State space development for most turbomachinery systems follows a
 % pattern defined in 145M1773. These lines define the first submatrix (all
@@ -256,11 +275,13 @@ C(d_obs==0,:) = [];
 
 %%
 % Create Matlab's state-space model
-disp("Observation (O) vector:")
-disp(d_obs)
-disp("C matrix:")
-disp(C)
-disp(D)
+if b_verbose
+    disp("Observation (O) vector:")
+    disp(d_obs)
+    disp("C matrix:")
+    disp(C)
+    disp(D)
+end
 ss_rotor = ss(A,B,C,D);
 
 return
