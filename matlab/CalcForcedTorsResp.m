@@ -28,7 +28,7 @@
 % DEVELOPER NOTES
 % This function explicitly depends on the "FreeFreeTorsResp.m" to construct
 % the matrices for the state-space solution. Rather than create a separate
-% test harness, the test harness for this function also excercises the
+% test harness, the test harness for this function also exercises the
 % free-free test harness.
 %
 % DEPENDENCIES
@@ -196,6 +196,7 @@ end
 % torsional stiffness (K) for branched systems. For this reason we have to
 % perform counts below.
 [h_plot, d_eigvec, d_ft, h_mass_elastic, d_MoIp, d_kt,...
+    ~, ~, ~,...
     d_damp_int, d_damp_ext, d_obs] = CalcFreeFreeTorsResp(d_MoIp,...
     d_kt, d_axial, i_station_skip, y_max_tick_input,...
     'd_kt_ext', d_kt_ext, 'b_supr_degen', b_supr_degen,...
