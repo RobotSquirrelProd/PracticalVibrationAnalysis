@@ -129,13 +129,17 @@
 % d_omega_delR_plot - ( NUMERIC VECTOR ) - Uncertainties for each natural
 %   frequency in units of radians/second. This has the same number of 
 %   elements as d_omega.
+% d_mac - (NUMERIC VECTOR) Worst-case (minimum) piecewise MAC value for
+%   each plotted mode, across all sequential perturbation cases on the
+%   driver train. Same length/order as d_omega. Empty if b_no_plots is
+%   true.
 %
 % B. Howard
 % 2 Sep 2024
 %
 function [h_mode_shapes, mat_eig_plot, d_omega, h_mass_elastic, d_MoIp,...
     d_kt, d_kt_ext, d_u_kt, d_u_kt_ext,...
-    d_damp_int, d_damp_ext, d_obs, d_omega_delR_plot] =...
+    d_damp_int, d_damp_ext, d_obs, d_omega_delR_plot, d_mac] =...
     CalcFreeFreeTorsResp(...
     d_MoIp,...
     d_kt,...
@@ -985,8 +989,27 @@ if ~b_no_plots
     % Define the default number of ellipses
     i_n_ellipses = 13;
 
+    % Define the sliding-window width (in stations) used for the
+    % piecewise MAC calculation below.
+    i_mac_window_len = 3;
+
     % Instantiate the figure
     h_mode_shapes = figure('Name', 'Mode Shape', 'position',[1 1 1000 600]);
+
+    % Twist-ellipse drawing is deferred to a second pass (see below) that
+    % runs only after every subplot has been created and populated. This
+    % is required because MATLAB's stacked-subplot auto-layout continues
+    % to resize each subplot's InnerPosition as later subplots are added,
+    % so scaling the ellipses/arrows mid-loop bakes in a stale pixel
+    % ratio that grows more wrong as more modes (subplots) are added.
+    c_twist_axes = cell(i_num_modes, 1);
+    c_twist_x = cell(i_num_modes, 1);
+    c_twist_y = cell(i_num_modes, 1);
+    c_twist_x_gear = cell(i_num_modes, 1);
+    c_twist_y_gear = cell(i_num_modes, 1);
+
+    % Define the buffer for the MAC calculations
+    d_mac = zeros(i_num_modes,1);
 
     % Iterate over the modes and create the plot
     for idx_mode=1:i_num_modes
@@ -1033,6 +1056,9 @@ if ~b_no_plots
         ylim([-1.1 1.1])
         set(gca, 'ytick', -1:0.5:1);
 
+        % Initialize the storage variables for the minimum MAC 
+        idx_max_seq = [];
+        d_mac_min = 1.0;
 
         % Plot the perturbation model mode shapes
         for idx_pert_mode = 1:i_seq_steps
@@ -1041,14 +1067,66 @@ if ~b_no_plots
                 idx_pert_mode,1:idx_gear,idx_mode...
                 );
             d_sign = sign(dot(d_y, d_y_pert));
+            
+            % Calculate the modal assurance criterion (MAC) to color code
+            % the perturbation mode shapes (gray is ok, red is a problem).
+            
+            % For large models, perform piece-wise MAC, per Heylen, W., and
+            % Janter, T. (October 1, 1990). "Extensions of the Modal
+            % Assurance Criterion."
+            % ASME. J. Vib. Acoust. October
+            % 1990; 112(4): 468–472. https://doi.org/10.1115/1.2930130
+            % The window count must be based on idx_gear (the actual
+            % length of d_y/d_y_pert here), not i_stat_nos, since those
+            % differ whenever a gear is present.
+            if( idx_gear < i_mac_window_len )
+
+                d_mac(idx_mode) = calcMAC(d_y, d_y_pert);
+
+            else
+
+                % Slide a fixed-width window one station at a time
+                % (rather than fixed non-overlapping blocks) so every
+                % window is full length. This avoids the degenerate
+                % trailing-section case where a 1-station remainder
+                % section trivially scores MAC = 1.0 (or throws
+                % calcMAC:ZeroNormModeShape at a node), which let real
+                % bad actors near the end of the string go undetected.
+                n_windows = ( idx_gear - i_mac_window_len + 1 );
+                d_mac_windows = zeros(n_windows, 1);
+                for idx_win = 1:n_windows
+
+                    idx_end_mac = ( idx_win + i_mac_window_len - 1 );
+                    d_mac_windows(idx_win) = calcMAC(...
+                        d_y(idx_win:idx_end_mac),...
+                        d_y_pert(idx_win:idx_end_mac)...
+                        );
+
+                end
+
+                % Keep only the minimum (highlight the bad actors).
+                d_mac(idx_mode) = min(d_mac_windows);
+
+                % Garbage collect
+                clear n_windows d_mac_windows idx_win idx_end_mac
+
+            end
+
+            % Is this a new bad actor?
+            if( d_mac(idx_mode) < d_mac_min )
+                idx_max_seq = idx_pert_mode;
+                d_mac_min = d_mac(idx_mode);
+            end
 
             plot(...
                 d_x,...
                 ( d_y_pert * d_sign),... 
                 'k',...
-                'LineWidth', ( d_mode_line_thk * 0.25 )...
+                'LineWidth', ( d_mode_line_thk * 0.25 ),...
+                'Color', SetMACColor(d_mac(idx_mode))...
                 );        
         end
+        clear d_sign d_y_pert
 
         % Plot lines at the approximate zero locations
         sign_modes = sign(d_y(1:end-1).*d_y(2:end));
@@ -1127,35 +1205,31 @@ if ~b_no_plots
                 'MarkerSize', d_mode_marker_size...
                 );
 
-            % Include the twist symbols for the driven train?
+            % Include the twist symbols for the driven train? Stored for
+            % the deferred second-pass drawing (see comment above).
             if ( b_plot_twist )
 
                 % Skip ellipse for the degenerate mode
                 if( ~( (idx_mode == 1) && ~b_supr_degen) )
-                    PlotTorsionalModeEllipses(...
-                        h_axes,...
-                        d_x_gear,...
-                        d_y_gear,...
-                        i_n_ellipses)
+                    c_twist_x_gear{idx_mode} = d_x_gear;
+                    c_twist_y_gear{idx_mode} = d_y_gear;
                 end
                 clear d_x_gear d_y_gear 
             end
 
         end
 
-        % Conjure up the twist symbols for the driver train (this one has
-        % to be called after all points have been plotted, including the
-        % driven stations).
+        % Conjure up the twist symbols for the driver train. Stored for
+        % the deferred second-pass drawing (see comment above) so the
+        % axes InnerPosition reflects the final subplot layout.
         if ( b_plot_twist )      
 
             % Skip these for the degenerate mode
             if( ~( (idx_mode == 1) && ~b_supr_degen) )
 
-                PlotTorsionalModeEllipses(...
-                    h_axes,...
-                    d_x,...
-                    d_y,...
-                    i_n_ellipses)
+                c_twist_axes{idx_mode} = h_axes;
+                c_twist_x{idx_mode} = d_x;
+                c_twist_y{idx_mode} = d_y;
 
             end
         end
@@ -1164,7 +1238,16 @@ if ~b_no_plots
         clear d_x d_y
 
         % Setup the title
-        str_title = ['Mode no. ' num2str(idx_mode-(~b_supr_degen))];
+        str_title = [...
+            'Mode no. ' num2str(idx_mode-(~b_supr_degen))...
+            ];
+        str_title = [...
+            str_title...
+            [...
+                ' | Min MAC ' num2str(d_mac_min, '%0.2f')...
+                ' | At Station: ' num2str(idx_max_seq)...
+            ]...
+            ];
         t = title(str_title);
         set(t, 'horizontalAlignment', 'left')
         set(t, 'units', 'normalized')
@@ -1198,6 +1281,31 @@ if ~b_no_plots
 
     end
 
+    % Draw the twist ellipses now that every subplot exists and the
+    % figure layout (and each axes' InnerPosition) has stabilized.
+    if ( b_plot_twist )
+        for idx_mode = 1:i_num_modes
+
+            if ( ~isempty(c_twist_x_gear{idx_mode}) )
+                PlotTorsionalModeEllipses(...
+                    c_twist_axes{idx_mode},...
+                    c_twist_x_gear{idx_mode},...
+                    c_twist_y_gear{idx_mode},...
+                    i_n_ellipses)
+            end
+
+            if ( ~isempty(c_twist_x{idx_mode}) )
+                PlotTorsionalModeEllipses(...
+                    c_twist_axes{idx_mode},...
+                    c_twist_x{idx_mode},...
+                    c_twist_y{idx_mode},...
+                    i_n_ellipses)
+            end
+
+        end
+    end
+    clear c_twist_axes c_twist_x c_twist_y c_twist_x_gear c_twist_y_gear
+
     if length(str_plot_file) > 1
         set(h_mode_shapes, 'PaperOrientation', 'portrait');
         set(h_mode_shapes,'PaperUnits','normalized');
@@ -1210,6 +1318,7 @@ if ~b_no_plots
     clear d_mode_line_thk d_mode_marker_size
 else
     h_mode_shapes = [];
+    d_mac = [];
 end
 
 return
@@ -1332,9 +1441,14 @@ function AddEllipseArrowHead(...
     d_x_tip = d_xc + d_b * sin(d_t);
     d_y_tip = d_yc + d_a * cos(d_t);
 
-    % Calculate tangent vector in data coordinates.
-    d_dx = d_b * cos(d_t);
-    d_dy = -d_a * sin(d_t);
+    % Calculate tangent vector in data coordinates, scaling to account for
+    % the number of pixels the ellipse will take up (otherwise you get
+    % ginormous arrows on little ellipses when there are many subplots on a
+    % figure). 
+    d_scale_tan = ( d_head_length * d_px_per_x ) / 20000;
+    d_dx = d_b * cos(d_t-d_scale_tan*sign(d_direction)) ;
+    d_dy = -d_a * sin(d_t-d_scale_tan*sign(d_direction));
+    clear d_scale_tan
 
     % Convert tangent to screen coordinates.
     d_dx_px = d_dx * d_px_per_x;
@@ -1581,6 +1695,11 @@ end
 % Preserve the original hold state.
 b_hold = ishold(h_axes);
 
+% Make h_axes current so the unqualified plot()/patch() calls below (and
+% inside AddEllipseArrowHead) land on the intended panel rather than
+% whichever axes last happened to be current.
+axes(h_axes); 
+
 hold(h_axes, 'on');
 
 for idx_ell = i_idx_ellipse
@@ -1589,7 +1708,7 @@ for idx_ell = i_idx_ellipse
     d_a = abs(d_y(idx_ell));
 
     % Do not draw a degenerate ellipse at a torsional node.
-    if d_a == 0
+    if ( abs(d_a) < 0.2 )
         continue
     end
 
@@ -1627,6 +1746,12 @@ for idx_ell = i_idx_ellipse
     end
 
     % Add the arrowhead
+    % The arrow heads need to scale based on the number of pixels or they
+    % overwhelm the ellipse and look bad. Some tests show
+    % 2 subplot d_px_per_y = 093
+    % 3 subplot d_px_per_y = 057
+    % 4 subplot d_px_per_y = 041
+    % This shows I can divided d_px_per_y by 93 to a scale factor
     AddEllipseArrowHead(...
         d_x(idx_ell),...
         0.0,...
@@ -1636,8 +1761,8 @@ for idx_ell = i_idx_ellipse
         d_direction,...
         d_px_per_x,...
         d_px_per_y,...
-        5.0 + 5.0 * d_a,...
-        3.5 + 3.5 * d_a);
+        (d_px_per_y / 93 ) * 15.0 * d_a,...
+        (d_px_per_y / 93 ) * 10.5 * d_a);
 
 end
 
@@ -1646,5 +1771,27 @@ end
 if ~b_hold
     hold(h_axes, 'off');
 end
+
+return
+
+function vec_rgb = SetMACColor(d_mac)
+
+% If the d_mac is empty, default to unity
+if ( isempty( d_mac) )
+
+    d_mac = 1.0;
+
+end
+
+% Calculate the color
+vec_rgb = min(...
+        max(...
+                [1, 0.2, 0.2] .* (1 - d_mac),...
+                0.0...
+            ),...
+        1.0... 
+    );
+
+disp(vec_rgb)
 
 return
