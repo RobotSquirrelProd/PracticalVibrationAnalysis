@@ -23,11 +23,17 @@
 % including damping, for consumption by the CalcForcedTorsResp function.
 %
 % This function does not use the damping factors - it always returns the
-% undamped free-free vibration response
+% undamped free-free vibration response. This function does collapse the
+% damping vectors for branched systems so they are included as input
+% arguments.
 %
 % DEPENDENCIES
 % This function requires the following toolboxe(s):
 % - Control System Toolbox
+%
+% This function also requires calcPiecewiseMAC.m (Dynamical_Torsional),
+% calcMAC.m (Modal Analysis / Library), and SetXTickLabels.m
+% (Dynamical_Torsional) to be on the MATLAB path.
 %
 % EXAMPLE
 % [h, d_eigvec, d_omega, h_mass_elastic] =...
@@ -40,8 +46,9 @@
 % d_MoIp - (REQUIRED, NUMERIC VECTOR) Vector of shaft rotational
 %   inertia values (in-lbf-s^2).
 % d_kt - (REQUIRED, NUMERIC VECTOR)  Vector of shaft torsional
-%   stiffness (in-lbf/rad). Set this to zero at the gear mesh station to
-%   force infinite mesh stiffness solution.
+%   stiffness (in-lbf/rad). The last element is always zero since this
+%   represents internal stiffness. Set this to zero at the gear mesh
+%   station to force infinite mesh stiffness solution.
 % d_axial - (OPTIONAL, NUMERIC VECTOR) length between masses and stiffness
 % i_station_skip - (OPTIONAL, INTEGER). Defaults to 1 which labels each
 %   station. Describes the spacing between station labels on plots.
@@ -77,8 +84,10 @@
 %   moment of inertia calculation. This has the same units as d_MoIp
 %   (absolute uncertainty)
 % d_u_kt (PARAMETER, POSITIVE SCALAR ) - Uncertainty torsional stiffness
-%   vector. This has the same units as d_kt (absolute uncertainty)
-% d_u_kt_ext (PARAMETER, POSITIVE SCALAR) - Uncertainty for the external 
+%   vector. The last element is always zero since this is uncertainty for
+%   internal stiffnesses. This has the same units as d_kt (absolute
+%   uncertainty)
+% d_u_kt_ext (PARAMETER, POSITIVE SCALAR) - Uncertainty for the external
 %   torsional stiffness vector. This has the same units as d_kt_ext 
 %   (absolute uncertainty)
 % i_n_sig_figs (PARAMETER, POSITIVE INT) - Defines the default number of 
@@ -89,11 +98,11 @@
 %
 % OUTPUT
 % h - (MATLAB FIGURE HANDLE) Handle to mode shape plot
-% mat_eig_sorted - (NUMERIC MATRIX) - Matrix of top mode shapes (eigen vectors)
-%   where the rows correspond to station numbers and the columns to mode
-%   numbers. If b_supr_degen has been set to true the matrix will not
-%   includes degenerate mode. This should be false for systems coupled to
-%   inertia ground.
+% d_mat_eig_sort - (NUMERIC MATRIX) - Matrix of top mode shapes (eigen 
+%   vectors) where the rows correspond to station numbers and the columns
+%   to mode numbers. If b_supr_degen has been set to true the matrix will
+%   not includes degenerate mode. This should be false for systems coupled
+%   to inertia ground.
 % d_omega - (NUMERIC VECTOR) Vector with the natural frequency (CPM)
 %   corresponding to the mode shape in d_eigvec. Naming convention follows
 %   2529RS0011 to avoid naming collisions.
@@ -129,17 +138,30 @@
 % d_omega_delR_plot - ( NUMERIC VECTOR ) - Uncertainties for each natural
 %   frequency in units of radians/second. This has the same number of 
 %   elements as d_omega.
-% d_mac - (NUMERIC VECTOR) Worst-case (minimum) piecewise MAC value for
-%   each plotted mode, across all sequential perturbation cases on the
-%   driver train. Same length/order as d_omega. Empty if b_no_plots is
-%   true.
+% d_mat_eig_sorted_delR - (NUMERIC MATRIX) - 3 dimensional matrix of top 
+%   mode shapes (eigen vectors) for each perturbation steps where:
+%   - the first index indicates the perturbation step
+%   - the second index corresponds to station numbers 
+%   - the last index corresponds to the mode numbers.
+%   If b_supr_degen has been set to true the matrix will not includes
+%   degenerate mode. This should be false for systems coupled to inertia
+%   ground.
+% d_mac_min - (NUMERIC VECTOR) Worst-case (minimum) piecewise MAC value
+%   for each plotted mode, across all sequential perturbation cases
+%   (stiffness, MoI, and external stiffness uncertainty, either side) on
+%   both the driver and driven trains. Same length/order as d_omega.
+%   Empty if b_no_plots is true.
+% idx_max_seq - (NUMERIC VECTOR) This is the station who's uncertainty
+%   created the lowest MAC stored in d_mac_min.
 %
 % B. Howard
 % 2 Sep 2024
 %
 function [h_mode_shapes, mat_eig_plot, d_omega, h_mass_elastic, d_MoIp,...
     d_kt, d_kt_ext, d_u_kt, d_u_kt_ext,...
-    d_damp_int, d_damp_ext, d_obs, d_omega_delR_plot, d_mac] =...
+    d_damp_int, d_damp_ext, d_obs,...
+    d_omega_delR_plot, d_mat_eig_sorted_delR,...
+    d_mac_min, idx_max_seq] =...
     CalcFreeFreeTorsResp(...
     d_MoIp,...
     d_kt,...
@@ -212,15 +234,31 @@ b_plot_twist = p.Results.b_plot_twist;
 assert( license('test', 'control_toolbox')==1,...
     'The Control System Toolbox must be licensed for this function to run')
 
+% Default for output variables
+d_mat_eig_sorted_delR = [];
+
 % How many input nodes?
-i_stat_nos=size( d_kt, 2 );
+i_stat_nos = size( d_kt, 2 );
+
+% Validate structure of the stiffnesses.
+assert( abs(d_kt(end)) < 1e-15,...
+    'last element of d_kt must be zero (internal stiffness)')
 
 % Validate uncertainty vector sizes
 assert( length(d_u_MoIp) == length(d_u_kt),...
     'd_u_MoIp must have the same number of elements as d_u_kt')
 
+% Validate stiffness uncertainty vector structure
+if( ~isempty(d_u_kt))
+
+    assert( abs(d_u_kt(end)) < 1e-15,...
+        'last element of d_u_kt must be zero (internal stiffness uncertainty)')
+end
+
+% Validate input vector structure and set the number of stations.
 i_seq_steps = 0;
 if ( ~isempty(d_u_MoIp) )
+
     assert( length(d_u_MoIp) == i_stat_nos,...
         'd_u_MoIp must have the same number of elements as station numbers')
     assert( length(d_u_kt) == i_stat_nos,...
@@ -238,6 +276,7 @@ if ( ~isempty(d_u_MoIp) )
     
     % Save off the number of steps
     i_seq_steps = length(d_u_kt);
+
 end
 
 % Handle the gear ratio vector, then process for gears
@@ -381,102 +420,60 @@ d_omega = sqrt( diag(-d) );
 [d_omega_sorted, idx_sorted] = sort(d_omega);
 
 % Sort the mode shapes
-mat_eig_sorted = mat_eigen(:, idx_sorted);
+d_mat_eig_sort = mat_eigen(:, idx_sorted);
 % clear idx_sorted
 
 %%
 % Perform the sequential perturbation for uncertainty analysis
 d_omega_delR = zeros( i_stat_nos, 1 );
-mat_eig_pert_sorted_stiff_pos = zeros( i_seq_steps, i_stat_nos, i_stat_nos);
-b_supr_out_pert = true;
+mat_eig_pert_sorted_stiff_pos =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
+mat_eig_pert_sorted_stiff_neg =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
+mat_eig_pert_sorted_MoI_pos =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
+mat_eig_pert_sorted_MoI_neg =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
+mat_eig_pert_sorted_ext_pos =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
+mat_eig_pert_sorted_ext_neg =...
+    zeros( i_seq_steps, i_stat_nos, i_stat_nos);
 for idx_pert = 1:i_seq_steps
 
     %----------------------------------------------------------------------
     %----------------------------------------------------------------------
-    % Positive side of the stiffness
+    % Stiffness uncertainty
     d_kt_pert = d_kt;
     d_kt_pert(idx_pert) = ( d_kt_pert(idx_pert) + d_u_kt(idx_pert));
+    [mat_eig_pert_sorted_stiff_pos(idx_pert, :, :), d_delR_plus] =...
+        calcPerturbedMode(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
+        d_omega_sorted, b_supr_out, 'Stiffness positive side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
-        b_supr_out_pert);
-    [mat_eig_pert, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    [d_omega_pert, idx_sorted_pert] = sort(d_omega_pert);
-    mat_eig_pert_sorted_stiff_pos(idx_pert, :, :) =...
-        mat_eig_pert(:, idx_sorted_pert);
-    if( ~b_supr_out )
-        disp('d_omega_pert (Stiffness positive side)')
-        disp(d_omega_pert *30/pi)
-    end
-
-    % Calculate the finite difference, positive side
-    d_delR_plus = (d_omega_pert - d_omega_sorted);
-
-    %----------------------------------------------------------------------
-    % Negative side of the stiffness
     d_kt_pert = d_kt;
     d_kt_pert(idx_pert) = ( d_kt_pert(idx_pert) - d_u_kt(idx_pert));
+    [mat_eig_pert_sorted_stiff_neg(idx_pert, :, :), d_delR_neg] =...
+        calcPerturbedMode(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
+        d_omega_sorted, b_supr_out, 'Stiffness negative side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp, d_kt_pert, d_kt_ext, i_stat_nos,...
-        b_supr_out_pert);
-    [~, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    d_omega_pert = sort(d_omega_pert);
-    if( ~b_supr_out )
-        disp('d_omega_pert (Stiffness negative side)')
-        disp(d_omega_pert *30/pi)
-    end
-
-    % Calculate the finite difference, positive side
-    d_delR_neg = (d_omega_pert - d_omega_sorted);
-
-    %----------------------------------------------------------------------
     % Accumulate the difference
     d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;
 
     %----------------------------------------------------------------------
     %----------------------------------------------------------------------
-    % Positive side of the polar mass uncertainty
+    % Polar mass moment of inertia uncertainty
     d_MoIp_pert = d_MoIp;
     d_MoIp_pert(idx_pert) = ( d_MoIp_pert(idx_pert) + d_u_MoIp(idx_pert));
+    [mat_eig_pert_sorted_MoI_pos(idx_pert, :, :), d_delR_plus] =...
+        calcPerturbedMode(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
+        d_omega_sorted, b_supr_out, 'MoI positive side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
-        b_supr_out_pert);
-    [~, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    d_omega_pert = sort(d_omega_pert);
-    if( ~b_supr_out )
-        disp('d_omega_pert (MoI positive side)')
-        disp(d_omega_pert *30/pi)
-    end
-
-    % Calculate the finite difference, positive side
-    d_delR_plus = (d_omega_pert - d_omega_sorted);
-
-    %----------------------------------------------------------------------
-    % Negative side of the polar mass uncertainty
     d_MoIp_pert = d_MoIp;
     d_MoIp_pert(idx_pert) = ( d_MoIp_pert(idx_pert) - d_u_MoIp(idx_pert));
+    [mat_eig_pert_sorted_MoI_neg(idx_pert, :, :), d_delR_neg] =...
+        calcPerturbedMode(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
+        d_omega_sorted, b_supr_out, 'MoI negative side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp_pert, d_kt, d_kt_ext, i_stat_nos,...
-        b_supr_out_pert);
-    [~, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    d_omega_pert = sort(d_omega_pert);
-    if( ~b_supr_out )
-        disp('d_omega_pert (MoI negative side)')
-        disp(d_omega_pert *30/pi)
-    end
-
-    % Calculate the finite difference, positive side
-    d_delR_neg = (d_omega_pert - d_omega_sorted);
-    
-    %----------------------------------------------------------------------
     % Accumulate the difference
     d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;
@@ -484,38 +481,23 @@ for idx_pert = 1:i_seq_steps
 
     %----------------------------------------------------------------------
     %----------------------------------------------------------------------
-    % Positive side of the external stiffness
+    % External stiffness uncertainty
     d_kt_ext_pert = d_kt_ext;
     d_kt_ext_pert(idx_pert) = ( d_kt_ext_pert(idx_pert) +...
         d_u_kt_ext(idx_pert));
+    [mat_eig_pert_sorted_ext_pos(idx_pert, :, :), d_delR_plus] =...
+        calcPerturbedMode(d_MoIp, d_kt, d_kt_ext_pert,...
+        i_stat_nos, d_omega_sorted, b_supr_out,...
+        'External stiffness positive side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp, d_kt, d_kt_ext_pert, i_stat_nos,...
-        b_supr_out_pert);
-    [~, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    d_omega_pert = sort(d_omega_pert);
-    
-    % Calculate the finite difference, positive side
-    d_delR_plus = (d_omega_pert - d_omega_sorted);
-
-    %----------------------------------------------------------------------
-    % Negative side of the external stiffness
     d_kt_ext_pert = d_kt_ext;
     d_kt_ext_pert(idx_pert) = ( d_kt_ext_pert(idx_pert) -...
         d_u_kt_ext(idx_pert));
+    [mat_eig_pert_sorted_ext_neg(idx_pert, :, :), d_delR_neg] =...
+        calcPerturbedMode(d_MoIp, d_kt, d_kt_ext_pert,...
+        i_stat_nos, d_omega_sorted, b_supr_out,...
+        'External stiffness negative side');
 
-    % Define array from equations of motion, calculate frequencies
-    d_A_pert = FormA(d_MoIp, d_kt, d_kt_ext_pert, i_stat_nos,...
-        b_supr_out_pert);
-    [~, d_pert] = eig(d_A_pert);
-    d_omega_pert = sqrt( diag(-d_pert) );
-    d_omega_pert = sort(d_omega_pert);
-    
-    % Calculate the finite difference, positive side
-    d_delR_neg = (d_omega_pert - d_omega_sorted);
-
-    %----------------------------------------------------------------------
     % Accumulate the difference
     d_omega_delR = d_omega_delR +...
         ( ( abs(d_delR_plus) + abs(d_delR_neg) ) / 2.0 ).^2;    
@@ -559,7 +541,31 @@ mat_eig_pert_sorted_stiff_pos_plot  = zeros(...
     mat_eig_pert_sorted_stiff_pos...
     )...
     );
-
+mat_eig_pert_sorted_stiff_neg_plot  = zeros(...
+    size(...
+    mat_eig_pert_sorted_stiff_neg...
+    )...
+    );
+mat_eig_pert_sorted_MoI_pos_plot  = zeros(...
+    size(...
+    mat_eig_pert_sorted_MoI_pos...
+    )...
+    );
+mat_eig_pert_sorted_MoI_neg_plot  = zeros(...
+    size(...
+    mat_eig_pert_sorted_MoI_neg...
+    )...
+    );
+mat_eig_pert_sorted_ext_pos_plot  = zeros(...
+    size(...
+    mat_eig_pert_sorted_ext_pos...
+    )...
+    );
+mat_eig_pert_sorted_ext_neg_plot  = zeros(...
+    size(...
+    mat_eig_pert_sorted_ext_neg...
+    )...
+    );
 % Scale for MAC and plotting
 for idx_mode = (1:i_num_modes)
 
@@ -571,16 +577,49 @@ for idx_mode = (1:i_num_modes)
     % normalized to unity based on the location of maximum angular
     % deflection."
     mat_eig_plot(:, idx_mode) = (...
-        mat_eig_sorted(:, idx_mode) ./...
-        max(abs(mat_eig_sorted(:, idx_mode)))...
+        d_mat_eig_sort(:, idx_mode) ./...
+        max(abs(d_mat_eig_sort(:, idx_mode)))...
         );
     % If needed, create the normalized mode shapes for the perturbation
     % models.
     for idx_pert_mode = 1:i_seq_steps
+
+        % Positive stiffness 
         mat_eig_pert_sorted_stiff_pos_plot(idx_pert_mode,:, idx_mode) = (...
             mat_eig_pert_sorted_stiff_pos(idx_pert_mode,:, idx_mode) ./...
             max(abs(mat_eig_pert_sorted_stiff_pos(idx_pert_mode,:, idx_mode)))...
             );
+
+        % Negative stiffness 
+        mat_eig_pert_sorted_stiff_neg_plot(idx_pert_mode,:, idx_mode) = (...
+            mat_eig_pert_sorted_stiff_neg(idx_pert_mode,:, idx_mode) ./...
+            max(abs(mat_eig_pert_sorted_stiff_neg(idx_pert_mode,:, idx_mode)))...
+            );
+
+        % Positive MoI
+        mat_eig_pert_sorted_MoI_pos_plot(idx_pert_mode,:, idx_mode) = (...
+            mat_eig_pert_sorted_MoI_pos(idx_pert_mode,:, idx_mode) ./...
+            max(abs(mat_eig_pert_sorted_MoI_pos(idx_pert_mode,:, idx_mode)))...
+            );
+
+        % Negative MoI
+        mat_eig_pert_sorted_MoI_neg_plot(idx_pert_mode,:, idx_mode) = (...
+            mat_eig_pert_sorted_MoI_neg(idx_pert_mode,:, idx_mode) ./...
+            max(abs(mat_eig_pert_sorted_MoI_neg(idx_pert_mode,:, idx_mode)))...
+            );
+
+        % Positive external stiffness
+        mat_eig_pert_sorted_ext_pos_plot(idx_pert_mode,:, idx_mode) = (...
+            mat_eig_pert_sorted_ext_pos(idx_pert_mode,:, idx_mode) ./...
+            max(abs(mat_eig_pert_sorted_ext_pos(idx_pert_mode,:, idx_mode)))...
+            );
+
+        % Negative external stiffness
+        mat_eig_pert_sorted_ext_neg_plot(idx_pert_mode,:, idx_mode) = (...
+            mat_eig_pert_sorted_ext_neg(idx_pert_mode,:, idx_mode) ./...
+            max(abs(mat_eig_pert_sorted_ext_neg(idx_pert_mode,:, idx_mode)))...
+            );
+
     end
 
     % Garbage collect
@@ -592,11 +631,26 @@ end
 if b_supr_degen
     mat_eig_plot(:,1) = [];
     mat_eig_pert_sorted_stiff_pos_plot (:, :, 1)= [];
+    mat_eig_pert_sorted_stiff_neg_plot (:, :, 1)= [];
+    mat_eig_pert_sorted_MoI_pos_plot (:, :, 1)= [];
+    mat_eig_pert_sorted_MoI_neg_plot (:, :, 1)= [];
+    mat_eig_pert_sorted_ext_pos_plot (:, :, 1)= [];
+    mat_eig_pert_sorted_ext_neg_plot (:, :, 1)= [];
     clear idx_pert_mode
     d_omega_plot(1) = [];
     d_omega_delR_plot(1) = [];
     i_num_modes = i_num_modes-1;
 end
+
+% Aggregate the perturbation steps. 
+d_mat_eig_sorted_delR = cat(1,...
+    mat_eig_pert_sorted_stiff_pos_plot,...
+    mat_eig_pert_sorted_stiff_neg_plot,...
+    mat_eig_pert_sorted_MoI_pos_plot,...
+    mat_eig_pert_sorted_MoI_neg_plot,...
+    mat_eig_pert_sorted_ext_pos_plot,...
+    mat_eig_pert_sorted_ext_neg_plot...
+    );
 
 % Just output the required modes, but in CPM
 d_omega = d_omega_plot.*30/pi;
@@ -870,7 +924,7 @@ if ~b_no_plots
     % set(gca,'YTick',ytick_spaced_K);
 
     % Label the x-axis and ticks
-    set_x_tick_labels(d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
+    SetXTickLabels(gca, d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
     xlim([0-d_offset d_axial_sum(end)+d_offset]);
 
     % Schematic title
@@ -952,7 +1006,7 @@ if ~b_no_plots
     end
 
     % Label the x-axis and ticks
-    set_x_tick_labels(d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
+    SetXTickLabels(gca, d_axial_sum, i_stat_nos, i_station_skip, b_supr_out)
     xlim([0-d_offset d_axial_sum(end)+d_offset]);
 
 
@@ -983,9 +1037,6 @@ if ~b_no_plots
     d_mode_line_thk = 2.0;
     d_mode_marker_size = 12;
     
-    % Defines the height of the markers at the zero-axis
-    d_zero_rad = 0.07;
-    
     % Define the default number of ellipses
     i_n_ellipses = 13;
 
@@ -1008,8 +1059,15 @@ if ~b_no_plots
     c_twist_x_gear = cell(i_num_modes, 1);
     c_twist_y_gear = cell(i_num_modes, 1);
 
-    % Define the buffer for the MAC calculations
-    d_mac = zeros(i_num_modes,1);
+    % Zero-crossing arrow drawing is deferred for the same reason (see
+    % comment above).
+    c_zero_axes = cell(i_num_modes, 1);
+    c_zero_x_driver = cell(i_num_modes, 1);
+    c_zero_x_gear = cell(i_num_modes, 1);
+
+    % Define the buffers for the MAC calculations
+    d_mac_min = ones(i_num_modes,1);
+    idx_max_seq = ( -1 * ones(i_num_modes,1));
 
     % Iterate over the modes and create the plot
     for idx_mode=1:i_num_modes
@@ -1032,19 +1090,15 @@ if ~b_no_plots
         assert( length(d_x) == length(d_y),...
             'Must have the same number of points in the axial and eigenvector')
         
-        % Center of the mode shape
-        plot(...
-            d_x,...
-            d_y,...
-            'k',...
-            'LineWidth', d_mode_line_thk...
-            );
+        % Set the grid and hold the plot
         hold on
         grid on
+        box on
 
         % Label the x-axis and ticks (sets the gca so the ellipses look
         % correctly scaled).
-        set_x_tick_labels(...
+        SetXTickLabels(...
+            h_axes,...
             d_axial_sum,...
             i_stat_nos,...
             i_station_skip,...
@@ -1056,109 +1110,61 @@ if ~b_no_plots
         ylim([-1.1 1.1])
         set(gca, 'ytick', -1:0.5:1);
 
-        % Initialize the storage variables for the minimum MAC 
-        idx_max_seq = [];
-        d_mac_min = 1.0;
+        % Plot the perturbation model mode shapes (stiffness, MoI, and
+        % external stiffness uncertainty, both sides), tracking the
+        % running worst-case (bad actor) MAC for this mode across all six
+        % perturbation sets.
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_stiff_pos_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-        % Plot the perturbation model mode shapes
-        for idx_pert_mode = 1:i_seq_steps
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_stiff_neg_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-            d_y_pert = mat_eig_pert_sorted_stiff_pos_plot(...
-                idx_pert_mode,1:idx_gear,idx_mode...
-                );
-            d_sign = sign(dot(d_y, d_y_pert));
-            
-            % Calculate the modal assurance criterion (MAC) to color code
-            % the perturbation mode shapes (gray is ok, red is a problem).
-            
-            % For large models, perform piece-wise MAC, per Heylen, W., and
-            % Janter, T. (October 1, 1990). "Extensions of the Modal
-            % Assurance Criterion."
-            % ASME. J. Vib. Acoust. October
-            % 1990; 112(4): 468–472. https://doi.org/10.1115/1.2930130
-            % The window count must be based on idx_gear (the actual
-            % length of d_y/d_y_pert here), not i_stat_nos, since those
-            % differ whenever a gear is present.
-            if( idx_gear < i_mac_window_len )
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_MoI_pos_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-                d_mac(idx_mode) = calcMAC(d_y, d_y_pert);
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_MoI_neg_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-            else
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_ext_pos_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-                % Slide a fixed-width window one station at a time
-                % (rather than fixed non-overlapping blocks) so every
-                % window is full length. This avoids the degenerate
-                % trailing-section case where a 1-station remainder
-                % section trivially scores MAC = 1.0 (or throws
-                % calcMAC:ZeroNormModeShape at a node), which let real
-                % bad actors near the end of the string go undetected.
-                n_windows = ( idx_gear - i_mac_window_len + 1 );
-                d_mac_windows = zeros(n_windows, 1);
-                for idx_win = 1:n_windows
+        [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+            d_x, d_y, mat_eig_pert_sorted_ext_neg_plot, 1:idx_gear,...
+            idx_mode, i_seq_steps, i_mac_window_len, d_mode_line_thk, 0.0,...
+            d_mac_min(idx_mode), idx_max_seq(idx_mode));
 
-                    idx_end_mac = ( idx_win + i_mac_window_len - 1 );
-                    d_mac_windows(idx_win) = calcMAC(...
-                        d_y(idx_win:idx_end_mac),...
-                        d_y_pert(idx_win:idx_end_mac)...
-                        );
+        % Locate the approximate zero crossings. Stored for the deferred
+        % second-pass arrow drawing (see comment above) so the axes
+        % InnerPosition reflects the final subplot layout.
+        c_zero_axes{idx_mode} = h_axes;
+        c_zero_x_driver{idx_mode} = calcZeroCrossings(d_x, d_y);
 
-                end
-
-                % Keep only the minimum (highlight the bad actors).
-                d_mac(idx_mode) = min(d_mac_windows);
-
-                % Garbage collect
-                clear n_windows d_mac_windows idx_win idx_end_mac
-
-            end
-
-            % Is this a new bad actor?
-            if( d_mac(idx_mode) < d_mac_min )
-                idx_max_seq = idx_pert_mode;
-                d_mac_min = d_mac(idx_mode);
-            end
-
-            plot(...
-                d_x,...
-                ( d_y_pert * d_sign),... 
-                'k',...
-                'LineWidth', ( d_mode_line_thk * 0.25 ),...
-                'Color', SetMACColor(d_mac(idx_mode))...
-                );        
-        end
-        clear d_sign d_y_pert
-
-        % Plot lines at the approximate zero locations
-        sign_modes = sign(d_y(1:end-1).*d_y(2:end));
-        idx_zeros = find(sign_modes < 1);
-        if( ~isempty(idx_zeros))
-
-            % Iterate over the nodes that have crossings
-            for idx_xing = 1:length(idx_zeros)
-                
-                % Locate the x-coordinate for the zero crossing
-                d_x_zero = interp1(...
-                    d_y(idx_xing:idx_xing+1),...
-                    d_x(idx_xing:idx_xing+1),...
-                    0.0...
-                    );
-
-                % Plot a segment line there
-                plot(...
-                    [d_x_zero d_x_zero],...
-                    [-d_zero_rad +d_zero_rad],...
-                    'k'...
-                    )
-            end
-            clear idx_xing d_x_zero
-        end
-        
         % Plot the dots at the stations
         plot(...
             d_x,...
             d_y,...
             '.k',...
             'MarkerSize', d_mode_marker_size...
+            );
+
+        % Lastly, the dark connecting line should be on top 
+        % Center of the mode shape
+        plot(...
+            d_x,...
+            d_y,...
+            'k',...
+            'LineWidth', d_mode_line_thk...
             );
 
         % Driven string
@@ -1170,39 +1176,68 @@ if ~b_no_plots
             assert( length(d_x_gear) == length(d_y_gear),...
                 'Must have the same number of points in the axial and eigenvector')
 
+            % Plot the perturbation model mode shapes (stiffness, MoI,
+            % and external stiffness uncertainty, both sides). The
+            % baseline uses the un-offset slice so the cosmetic -0.1
+            % separation does not bias the sign or MAC calculations.
+            d_y_gear_base = mat_eig_plot(idx_gear:end,idx_mode);
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_stiff_pos_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_stiff_neg_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_MoI_pos_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_MoI_neg_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_ext_pos_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            [d_mac_min(idx_mode), idx_max_seq(idx_mode)] = plotPerturbedModeSet(...
+                d_x_gear, d_y_gear_base, mat_eig_pert_sorted_ext_neg_plot,...
+                idx_gear:i_stat_nos, idx_mode, i_seq_steps,...
+                i_mac_window_len, d_mode_line_thk, -0.1,...
+                d_mac_min(idx_mode), idx_max_seq(idx_mode));
+
+            % Locate the approximate zero crossings. Stored for the
+            % deferred second-pass arrow drawing (see comment above).
+            c_zero_x_gear{idx_mode} = calcZeroCrossings(d_x_gear, d_y_gear_base);
+
+            clear d_y_gear_base
+
+            % Plot dots to indicate stations
+            plot(...
+                d_x_gear,...
+                d_y_gear,...
+                '.k',...
+                'MarkerSize', d_mode_marker_size...
+                );
+
             % Create the lines for the mode shape
             plot(...
                 d_x_gear,...
                 d_y_gear,...
                 'k',...
                 'LineWidth', d_mode_line_thk...
-                );
-
-            % Plot the perturbation model mode shapes. The sign
-            % correlation uses the un-offset baseline slice so the
-            % cosmetic -0.1 separation does not bias the sign.
-            for idx_pert_mode = 1:i_seq_steps
-
-                d_y_gear_pert = mat_eig_pert_sorted_stiff_pos_plot(...
-                    idx_pert_mode, idx_gear:end, idx_mode...
-                    );
-                d_sign = sign(dot(...
-                    mat_eig_plot(idx_gear:end,idx_mode), d_y_gear_pert...
-                    ));
-
-                plot(...
-                    d_x_gear,...
-                    ( d_y_gear_pert * d_sign ) - 0.1,...
-                    'k',...
-                    'LineWidth', ( d_mode_line_thk * 0.25 )...
-                    );
-            end
-
-            plot(...
-                d_x_gear,...
-                d_y_gear,...
-                '.k',...
-                'MarkerSize', d_mode_marker_size...
                 );
 
             % Include the twist symbols for the driven train? Stored for
@@ -1241,13 +1276,17 @@ if ~b_no_plots
         str_title = [...
             'Mode no. ' num2str(idx_mode-(~b_supr_degen))...
             ];
-        str_title = [...
-            str_title...
-            [...
-                ' | Min MAC ' num2str(d_mac_min, '%0.2f')...
-                ' | At Station: ' num2str(idx_max_seq)...
-            ]...
-            ];
+        % If the inputs do not include uncertainties, MAC doesn't get
+        % calculated, so skip over it in the plot header.
+        if( idx_max_seq(idx_mode) >=0 )
+            str_title = strcat(...
+                str_title,...
+                [...
+                    ' | Min. MWMAC ' num2str(d_mac_min(idx_mode), '%0.2f')...
+                    ' for station: ' num2str( idx_max_seq(idx_mode) )...
+                ]...
+                );
+        end
         t = title(str_title);
         set(t, 'horizontalAlignment', 'left')
         set(t, 'units', 'normalized')
@@ -1273,7 +1312,7 @@ if ~b_no_plots
 
         % Group title
         if idx_mode == 1
-            tg = text(0.5, h1(2)+0.20, 'Normalize Mode Shapes (Eigenvectors)',...
+            tg = text(0.5, h1(2)+0.20, 'Normalized Mode Shapes (Eigenvectors)',...
                 'Units','Normalized');
             set(tg, 'horizontalAlignment', 'center', 'FontSize',11,...
                 'FontWeight','bold')
@@ -1306,6 +1345,27 @@ if ~b_no_plots
     end
     clear c_twist_axes c_twist_x c_twist_y c_twist_x_gear c_twist_y_gear
 
+    % Draw the zero-crossing arrows now that every subplot exists and the
+    % figure layout (and each axes' InnerPosition) has stabilized.
+    for idx_mode = 1:i_num_modes
+
+        if ( ~isempty(c_zero_x_driver{idx_mode}) )
+            PlotZeroCrossingArrows(...
+                c_zero_axes{idx_mode},...
+                c_zero_x_driver{idx_mode},...
+                0.0)
+        end
+
+        if ( ~isempty(c_zero_x_gear{idx_mode}) )
+            PlotZeroCrossingArrows(...
+                c_zero_axes{idx_mode},...
+                c_zero_x_gear{idx_mode},...
+                -0.1)
+        end
+
+    end
+    clear c_zero_axes c_zero_x_driver c_zero_x_gear
+
     if length(str_plot_file) > 1
         set(h_mode_shapes, 'PaperOrientation', 'portrait');
         set(h_mode_shapes,'PaperUnits','normalized');
@@ -1314,11 +1374,12 @@ if ~b_no_plots
         saveas(h_mode_shapes, [str_plot_file '_mode_shapes'], 'png')
     end
 
-    clear d_zero_rad d_x d_y sign_modes idx_zeros
+    clear d_x d_y
     clear d_mode_line_thk d_mode_marker_size
 else
     h_mode_shapes = [];
-    d_mac = [];
+    d_mac_min = [];
+    idx_max_seq = [];
 end
 
 return
@@ -1371,21 +1432,51 @@ d_A=-d_MoIp_diag\d_stiffness;
 
 return
 
-% Helper function to get the x-axis ticks and labels in the right spot
-function set_x_tick_labels(L_sum, N, i_station_skip, b_supr_out)
+% ABOUT
+% Runs one perturbed eigen-solve (FormA + eig), sorts the resulting modes
+% by frequency to match the nominal ordering, and returns the frequency
+% delta relative to the nominal solution. Centralizes the
+% FormA/eig/sort/display bookkeeping shared by every sequential
+% perturbation case (stiffness, MoI, external stiffness; either side of
+% the uncertainty) so it only needs to be written once.
+%
+% INPUT
+% d_MoIp          (REQUIRED, NUMERIC VECTOR) Perturbed polar mass moment
+%                 of inertia vector.
+% d_kt            (REQUIRED, NUMERIC VECTOR) Perturbed torsional
+%                 stiffness vector.
+% d_kt_ext        (REQUIRED, NUMERIC VECTOR) Perturbed external
+%                 stiffness vector.
+% i_stat_nos      (REQUIRED, POSITIVE INTEGER) Number of stations.
+% d_omega_sorted  (REQUIRED, NUMERIC VECTOR) Nominal (unperturbed) sorted
+%                 natural frequencies, rad/s.
+% b_supr_out      (REQUIRED, LOGICAL) Suppresses the intermediate display
+%                 when true.
+% str_label       (REQUIRED, CHAR) Label used in the debug display.
+%
+% OUTPUT
+% mat_eig_pert_sorted (NUMERIC MATRIX) Perturbed eigenvectors, sorted to
+%                 the same mode order as d_omega_sorted.
+% d_delR          (NUMERIC VECTOR) Perturbed-minus-nominal frequency
+%                 delta, rad/s.
+function [mat_eig_pert_sorted, d_delR] = calcPerturbedMode(...
+    d_MoIp, d_kt, d_kt_ext, i_stat_nos, d_omega_sorted, b_supr_out,...
+    str_label)
 
-% Label the x-axis and ticks
-xlabel('Station Number');
-d_offset = L_sum(end)*0.05;
-xlim([L_sum(1)-d_offset L_sum(end)+d_offset]);
-if( ~b_supr_out)
-    disp(L_sum)
+% FormA's own matrix display is always suppressed for perturbation cases
+% to keep the console output readable.
+d_A_pert = FormA(d_MoIp, d_kt, d_kt_ext, i_stat_nos, true);
+[mat_eig_pert, d_pert] = eig(d_A_pert);
+d_omega_pert = sqrt( diag(-d_pert) );
+[d_omega_pert, idx_sorted_pert] = sort(d_omega_pert);
+mat_eig_pert_sorted = mat_eig_pert(:, idx_sorted_pert);
+
+if( ~b_supr_out )
+    disp(['d_omega_pert (' str_label ')'])
+    disp(d_omega_pert * (30.0 / pi))
 end
-set(gca,'XTick',L_sum);
-str_x_tick_label = string(1:N);
-str_x_tick_label(1:1:N) = ' ';
-str_x_tick_label(i_station_skip:i_station_skip:N) = string(i_station_skip:i_station_skip:N);
-set(gca,'XTickLabels', str_x_tick_label)
+
+d_delR = (d_omega_pert - d_omega_sorted);
 
 return
 
@@ -1774,6 +1865,194 @@ end
 
 return
 
+% ABOUT
+% Plots one full set (all sequential-perturbation cases) of perturbed
+% mode shape curves against a reference mode shape segment, color-coded
+% by a piecewise MAC score, and tracks the running worst-case (minimum)
+% MAC and the perturbation case that produced it. Shared by the driver
+% and driven train segments, and by each perturbation type (stiffness,
+% MoI; either side of the uncertainty).
+%
+% INPUT
+% d_x                (REQUIRED, NUMERIC VECTOR) Axial station locations
+%                    for this segment.
+% d_y                (REQUIRED, NUMERIC VECTOR) Un-offset reference
+%                    (nominal) mode shape segment.
+% mat_eig_pert_plot  (REQUIRED, NUMERIC 3-D ARRAY) Normalized perturbed
+%                    mode shapes, dimensions (perturbation case, station,
+%                    mode).
+% idx_range          (REQUIRED, NUMERIC VECTOR) Station indices (into the
+%                    2nd dimension of mat_eig_pert_plot) for this segment.
+% idx_mode           (REQUIRED, POSITIVE INTEGER) Mode column index.
+% i_seq_steps        (REQUIRED, NONNEGATIVE INTEGER) Number of
+%                    sequential perturbation cases.
+% i_mac_window_len   (REQUIRED, POSITIVE INTEGER) Sliding MAC window
+%                    width, in stations.
+% d_mode_line_thk    (REQUIRED, POSITIVE DOUBLE) Nominal mode shape line
+%                    thickness; perturbation lines are drawn thinner.
+% d_y_offset         (REQUIRED, DOUBLE) Cosmetic vertical offset applied
+%                    only to the plotted curve (e.g., -0.1 for the driven
+%                    train), not to the sign/MAC calculations.
+% d_mac_min_mode     (REQUIRED, DOUBLE) Running worst-case MAC for this
+%                    mode, carried in from prior perturbation sets.
+% idx_max_seq_mode   (REQUIRED, NUMERIC) Running perturbation case index
+%                    that produced d_mac_min_mode.
+%
+% OUTPUT
+% d_mac_min_mode     (DOUBLE) Updated running worst-case MAC.
+% idx_max_seq_mode   (NUMERIC) Updated perturbation case index.
+function [d_mac_min_mode, idx_max_seq_mode] = plotPerturbedModeSet(...
+    d_x, d_y, mat_eig_pert_plot, idx_range, idx_mode, i_seq_steps,...
+    i_mac_window_len, d_mode_line_thk, d_y_offset, d_mac_min_mode,...
+    idx_max_seq_mode)
+
+for idx_pert_mode = 1:i_seq_steps
+
+    d_y_pert = mat_eig_pert_plot(idx_pert_mode, idx_range, idx_mode);
+    d_sign = sign(dot(d_y, d_y_pert));
+
+    % Calculate the modal assurance criterion (MAC) to color code the
+    % perturbation mode shapes (gray is ok, red is a problem).
+    d_mac = calcPiecewiseMAC(d_y, d_y_pert, i_mac_window_len);
+
+    % Is this a new bad actor?
+    if( d_mac < d_mac_min_mode )
+        idx_max_seq_mode = idx_pert_mode;
+        d_mac_min_mode = d_mac;
+    end
+
+    plot(...
+        d_x,...
+        ( d_y_pert * d_sign ) + d_y_offset,...
+        'k',...
+        'LineWidth', ( d_mode_line_thk * 0.33 ),...
+        'Color', [ SetMACColor(d_mac) 0.5]...
+        );
+
+end
+
+return
+
+% ABOUT
+% Locates the approximate zero crossings of a mode shape segment (the
+% x-coordinate where the linearly-interpolated amplitude between two
+% adjacent stations equals zero). Shared by the driver and driven train
+% segments.
+%
+% INPUT
+% d_x         (REQUIRED, NUMERIC VECTOR) Axial station locations.
+% d_y         (REQUIRED, NUMERIC VECTOR) Un-offset mode shape amplitudes
+%             corresponding to d_x.
+%
+% OUTPUT
+% d_x_zeros   (NUMERIC VECTOR) X-coordinate of each zero crossing.
+function d_x_zeros = calcZeroCrossings(d_x, d_y)
+
+% A strict sign change (not a mere touch at zero) is required to flag a
+% crossing; using "< 1" here would also match an exact-zero amplitude at
+% either endpoint, double-marking that station and risking a degenerate
+% (duplicate-point) division below if two adjacent stations are both
+% exactly zero.
+sign_modes = sign(d_y(1:end-1).*d_y(2:end));
+idx_zeros = find(sign_modes < 0);
+
+d_x_zeros = zeros(length(idx_zeros), 1);
+for idx_xing = 1:length(idx_zeros)
+
+    % Locate the x-coordinate for the zero crossing via direct linear
+    % interpolation.
+    d_x_zeros(idx_xing) = (...
+        d_x(idx_zeros(idx_xing)) - d_y(idx_zeros(idx_xing)) *...
+        (d_x(idx_zeros(idx_xing)+1) - d_x(idx_zeros(idx_xing))) /...
+        (d_y(idx_zeros(idx_xing)+1) - d_y(idx_zeros(idx_xing))) ...
+        );
+
+end
+
+return
+
+% ABOUT
+% Draws a downward-pointing arrowhead at each zero crossing location,
+% with the tip landing exactly on the crossing. The arrowhead is sized
+% in display pixels (rather than data units) so it looks consistent
+% regardless of the number of stacked subplots; this requires the axes
+% InnerPosition to already reflect its final layout, so callers must
+% defer this until every subplot has been created (see
+% PlotTorsionalModeEllipses for the same requirement).
+%
+% INPUT
+% h_axes      (REQUIRED, AXES) Axes containing the mode shape segment.
+% d_x_zeros   (REQUIRED, NUMERIC VECTOR) X-coordinate of each zero
+%             crossing, as returned by calcZeroCrossings.
+% d_y_offset  (REQUIRED, DOUBLE) Cosmetic vertical offset (e.g., -0.1 for
+%             the driven train) so the arrow tip lands on the
+%             correspondingly offset mode shape curve.
+%
+% OUTPUT
+% None.
+function PlotZeroCrossingArrows(h_axes, d_x_zeros, d_y_offset)
+
+if isempty(d_x_zeros)
+    return
+end
+
+% Force MATLAB to finish laying out the axes.
+drawnow
+
+% Make h_axes current so the unqualified plot()/patch() calls below land
+% on the intended panel rather than whichever axes last happened to be
+% current.
+axes(h_axes);
+b_hold = ishold(h_axes);
+hold(h_axes, 'on');
+
+% Save the original axes units.
+str_units_old = h_axes.Units;
+h_axes.Units = 'pixels';
+d_pos = h_axes.InnerPosition;
+h_axes.Units = str_units_old;
+
+% Calculate pixels per data unit.
+d_px_per_x = d_pos(3) / diff(h_axes.XLim);
+d_px_per_y = d_pos(4) / diff(h_axes.YLim);
+
+% Fixed pixel dimensions for the arrowhead, independent of subplot count.
+d_head_len_px = 9;
+d_head_half_width_px = 4;
+
+for idx_x = 1:length(d_x_zeros)
+
+    d_x_tip = d_x_zeros(idx_x);
+    d_y_tip = d_y_offset;
+    d_y_head_base = d_y_tip - (d_head_len_px / d_px_per_y);
+
+    d_x_patch = [...
+        d_x_tip,...
+        d_x_tip + (d_head_half_width_px / d_px_per_x),...
+        d_x_tip - (d_head_half_width_px / d_px_per_x)...
+        ];
+
+    d_y_patch = [...
+        d_y_tip,...
+        d_y_head_base,...
+        d_y_head_base...
+        ];
+
+    patch(...
+        d_x_patch,...
+        d_y_patch,...
+        'k',...
+        'EdgeColor', 'k'...
+        );
+
+end
+
+if ~b_hold
+    hold(h_axes, 'off');
+end
+
+return
+
 function vec_rgb = SetMACColor(d_mac)
 
 % If the d_mac is empty, default to unity
@@ -1783,15 +2062,14 @@ if ( isempty( d_mac) )
 
 end
 
-% Calculate the color
-vec_rgb = min(...
-        max(...
-                [1, 0.2, 0.2] .* (1 - d_mac),...
-                0.0...
-            ),...
-        1.0... 
-    );
+% Guard against MAC values marginally outside [0, 1] from floating-point
+% round-off.
+d_mac = min( max( d_mac, 0.0 ), 1.0 );
 
-disp(vec_rgb)
+% Linearly blend from medium grey (MAC = 1, good) to red (MAC = 0, bad).
+vec_rgb_grey = [0.5, 0.5, 0.5];
+vec_rgb_red = [1.0, 0.2, 0.2];
+
+vec_rgb = vec_rgb_grey + ( vec_rgb_red - vec_rgb_grey ) * ( 1 - d_mac );
 
 return

@@ -6,6 +6,14 @@
 %          (  ^_^  )
 %             \_/_
 %
+% Confidential and proprietary computer code and data.
+%
+% Copyright 2026 Robot Squirrel Productions.  All rights reserved. This
+% computer code is proprietary to Robot Squirrel Productions and/or its
+% affiliate(s) and may be covered by patents. It may not be used,
+% disclosed, modified, transferred, or reproduced without prior written
+% consent.
+%
 % ABOUT
 % This test harness excercises the calculation of angle of twist from the
 % torque applied to a shaft section

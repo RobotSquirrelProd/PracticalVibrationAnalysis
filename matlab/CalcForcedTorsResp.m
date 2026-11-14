@@ -22,8 +22,10 @@
 % a single system.
 %
 % EXAMPLE
-% function [h_plot, d_eigvec, d_ft, h_mass_elastic, ss_rotor] =...
-%    CalcForcedTorsResp(J, K, varargin) 
+% [h_plot, d_eigvec, d_ft, h_mass_elastic, ss_rotor,...
+%     ~, ~, ~, ~, ~, ~, ~,...
+%     mat_M_modal, mat_C_modal, mat_K_modal] =...
+%     CalcForcedTorsResp(J, K, varargin)
 %
 % DEVELOPER NOTES
 % This function explicitly depends on the "FreeFreeTorsResp.m" to construct
@@ -88,7 +90,8 @@
 % d_eigvec - (NUMERIC MATRIX) Matrix of top eigenvectors mode where the 
 %   rows correspond to station numbers and the columns to mode numbers.
 %   The variable b_supr_degen determines if the matrix includes the
-%   degenerate mode or not.
+%   degenerate mode or not. Vectors are normalized to unity by the largest
+%   value in the mode shape.
 % d_ft - (NUMERIC VECTOR) Vector with the natural frequency (CPM)
 %   corresponding to the mode shape in d_eigvec. Naming convention follows 
 %   2529RS0011 to avoid naming collisions. 
@@ -110,12 +113,34 @@
 %   Default is all ones (all variables observed). variables are ordered as:
 %   (?1, ?2, ... ?n, ?dot1, ?dot2, ... ?dotn). This vector is collapsed to
 %   account for branching in the system.
+% d_omega_delR_plot - ( NUMERIC VECTOR ) - Uncertainties for each natural
+%   frequency in units of radians/second. This has the same number of 
+%   elements as d_omega.
+% d_mat_eig_sorted_delR - (NUMERIC MATRIX) - 3 dimensional matrix of top 
+%   mode shapes (eigen vectors) for each perturbation steps where:
+%   - the first index indicates the perturbation step
+%   - the second index corresponds to station numbers 
+%   - the last index corresponds to the mode numbers.
+%   If b_supr_degen has been set to true the matrix will not includes
+%   degenerate mode. This should be false for systems coupled to inertia
+%   ground.
+% mat_M_modal - Modal mass matrix (in-lb-s^2), calculated using the
+%   undamped mode shapes in d_eigvec.
+% mat_C_modal - Modal damping matrix (in-lb-s/rad), calculated using the
+%   undamped mode shapes in d_eigvec.
+% mat_K_modal - Modal stiffness matrix (in-lb/rad), calculated using the
+%   undamped mode shapes in d_eigvec.
 %
 % B. Howard
 % 2 Sep 2024
 %
-function [h_plot, d_eigvec, d_ft, h_mass_elastic, ss_rotor, d_MoIp,...
-    d_kt, d_damp_int, d_damp_ext, d_obs] =...
+function [...
+    h_plot, d_eigvec, d_ft,...
+    h_mass_elastic, ss_rotor, d_MoIp,...
+    d_kt, d_damp_int, d_damp_ext, d_obs,...
+    d_omega_delR_plot, d_mat_eig_sorted_delR,...
+    mat_M_modal, mat_C_modal, mat_K_modal...
+    ] =...
     CalcForcedTorsResp(d_MoIp, d_kt, varargin) 
 
 % Set the defaults for the inputs
@@ -196,8 +221,10 @@ end
 % torsional stiffness (K) for branched systems. For this reason we have to
 % perform counts below.
 [h_plot, d_eigvec, d_ft, h_mass_elastic, d_MoIp, d_kt,...
-    ~, ~, ~,...
-    d_damp_int, d_damp_ext, d_obs] = CalcFreeFreeTorsResp(d_MoIp,...
+    d_kt_ext, ~, ~,...
+    d_damp_int, d_damp_ext, d_obs,...
+    d_omega_delR_plot, d_mat_eig_sorted_delR...
+    ] = CalcFreeFreeTorsResp(d_MoIp,...
     d_kt, d_axial, i_station_skip, y_max_tick_input,...
     'd_kt_ext', d_kt_ext, 'b_supr_degen', b_supr_degen,...
     'b_no_plots', b_no_plots, 'str_plot_file', str_plot_file,...
@@ -210,6 +237,21 @@ end
 i_pmm = length(d_MoIp);
 i_obs = length(d_obs(d_obs==1));
 assert(length(d_obs) == 2*i_pmm, 'Not enough observation values in O')
+
+% Project the physical mass, damping, and stiffness matrices into the
+% undamped mode-shape basis returned by CalcFreeFreeTorsResp.
+mat_M = diag(d_MoIp);
+mat_C = diag(d_damp_ext);
+mat_K = diag(d_kt_ext);
+for idx = 1:(i_pmm-1)
+    mat_C(idx:idx+1, idx:idx+1) = mat_C(idx:idx+1, idx:idx+1) +...
+        d_damp_int(idx) * [1, -1; -1, 1];
+    mat_K(idx:idx+1, idx:idx+1) = mat_K(idx:idx+1, idx:idx+1) +...
+        d_kt(idx) * [1, -1; -1, 1];
+end
+mat_M_modal = d_eigvec' * mat_M * d_eigvec;
+mat_C_modal = d_eigvec' * mat_C * d_eigvec;
+mat_K_modal = d_eigvec' * mat_K * d_eigvec;
 
 % Assemble the state-space matrices where the matrices are defined as:
 A = zeros(2*i_pmm, 2*i_pmm);
