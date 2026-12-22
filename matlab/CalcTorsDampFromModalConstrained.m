@@ -21,8 +21,9 @@
 % for a lumped torsional system, subject to physical bounds (default
 % d_damp_int >= 0), optional manufacturer-supplied exact/bounded values,
 % an optional prior/regularization pull toward engineering estimates, and
-% optional first-difference smoothing within user-declared physically
-% homogeneous regions. See Dynamical_Torsional/CalcTorsDampConstrained.md
+% optional pairwise-difference smoothing within user-declared physically
+% homogeneous regions (toward damping proportional to stiffness when d_kt
+% is supplied, otherwise toward equal damping). See Dynamical_Torsional/CalcTorsDampConstrained.md
 % for the full specification this function implements.
 %
 % Unlike CalcTorsDampFromModal (unconstrained backslash solve, which can
@@ -91,10 +92,18 @@
 %   is not required).
 % i_reg_group (PARAMETER, INTEGER VECTOR OR EMPTY) - Region/group ID per
 %   element, N-1 elements. EVERY pair of elements sharing the same
-%   nonzero group ID is regularized toward equality, not only adjacent
+%   nonzero group ID is regularized toward equal damping (or toward equal
+%   damping-to-stiffness ratio when d_kt is supplied), not only adjacent
 %   array positions, so one physically homogeneous region can span
 %   non-adjacent elements (0 = never smoothed). Required whenever
 %   d_lambda_smooth > 0. Default: [].
+% d_kt (PARAMETER, NON-NEGATIVE NUMERIC VECTOR OR EMPTY) - Torsional
+%   stiffness per element, N-m/rad, same sizing convention as
+%   d_damp_prior. Scales the smoothness term so grouped elements are
+%   pulled toward damping proportional to stiffness. Only stiffness
+%   ratios within a group matter, so any consistent unit may be used.
+%   Every grouped element must have positive, finite stiffness. Has no
+%   effect when d_lambda_smooth is 0. Default: [] (equal damping).
 % d_zeta_local_thresh (PARAMETER, NON-NEGATIVE SCALAR) - Documented
 %   light-damping validity threshold used only to flag when a single
 %   element's isolated contribution to a mode's reproduced damping ratio
@@ -149,6 +158,14 @@
 % b_local_damping_flag / d_zeta_local_thresh is a diagnostic (not a hard
 % limit) on this assumption; a later nonlinear extension may recompute
 % damped eigenvalues directly if this becomes a concern.
+%
+% Stiffness scaling: for a uniform element with internal material damping,
+% k = G*Ip/L and c = eta*Ip/L, so elements of one material share the same
+% c/k rather than the same c. The smoothness term therefore penalizes
+% (c_i/s_i - c_j/s_j) with s_i = k_i/mean(k in the group), which keeps s
+% near 1 and so preserves the meaning of d_lambda_smooth. This does not
+% apply where damping comes mainly from fits, windings, or joints. d_kt is
+% held at its nominal value during sequential perturbation.
 %
 % Exact manufacturer values are imposed only via equal lower/upper bounds
 % (d_Aeq/d_beq equality constraints are not separately exposed as
@@ -227,6 +244,7 @@ addParameter(p, 'd_damp_prior_weight', [], validVectorNonNegNumOrEmpty)
 addParameter(p, 'd_lambda_prior', 0, validNonNegScalar)
 addParameter(p, 'd_lambda_smooth', 0, validNonNegScalar)
 addParameter(p, 'i_reg_group', [], validVectorIntOrEmpty)
+addParameter(p, 'd_kt', [], validVectorNonNegNumOrEmpty)
 addParameter(p, 'd_zeta_local_thresh', 0.15, validNonNegScalar)
 addParameter(p, 'd_u_MoIp', [], validVectorNonNegNumOrEmpty)
 addParameter(p, 'd_u_eigvec', [], validMatrixNonNegNumOrEmpty)
@@ -249,6 +267,7 @@ d_damp_prior_weight_in = p.Results.d_damp_prior_weight;
 d_lambda_prior = p.Results.d_lambda_prior;
 d_lambda_smooth = p.Results.d_lambda_smooth;
 i_reg_group_in = p.Results.i_reg_group;
+d_kt_in = p.Results.d_kt;
 d_zeta_local_thresh = p.Results.d_zeta_local_thresh;
 d_u_MoIp = p.Results.d_u_MoIp(:);
 d_u_eigvec = p.Results.d_u_eigvec;
@@ -301,7 +320,7 @@ if ~isempty(d_u_zeta_r) && ~isempty(d_mode_weight)
 end
 
 % Normalize the N-1/N-with-trailing-zero sizing convention shared by
-% d_damp_prior, d_damp_lb, d_damp_ub, and d_damp_prior_weight
+% d_damp_prior, d_damp_lb, d_damp_ub, d_damp_prior_weight, and d_kt
 d_damp_lb = localNormalizeElemVector(d_damp_lb_in, i_n_elem,...
     zeros(i_n_elem, 1), 'd_damp_lb');
 d_damp_ub = localNormalizeElemVector(d_damp_ub_in, i_n_elem,...
@@ -310,6 +329,8 @@ d_damp_prior = localNormalizeElemVector(d_damp_prior_in, i_n_elem,...
     zeros(i_n_elem, 1), 'd_damp_prior');
 d_damp_prior_weight = localNormalizeElemVector(d_damp_prior_weight_in,...
     i_n_elem, ones(i_n_elem, 1), 'd_damp_prior_weight');
+d_kt = localNormalizeElemVector(d_kt_in, i_n_elem,...
+    ones(i_n_elem, 1), 'd_kt');
 
 if any(d_damp_lb > d_damp_ub)
     error('CalcTorsDampFromModalConstrained:InvalidBounds',...
@@ -331,6 +352,14 @@ else
     i_reg_group = i_reg_group_in(:);
     assert(numel(i_reg_group) == i_n_elem,...
         'i_reg_group must have N-1 elements (numel(d_MoIp)-1).')
+end
+
+b_grouped = (i_reg_group ~= 0);
+if (d_lambda_smooth > 0) &&...
+        any((d_kt(b_grouped) <= 0) | ~isfinite(d_kt(b_grouped)))
+    error('CalcTorsDampFromModalConstrained:InvalidStiffness',...
+        ['d_kt must be positive and finite for every element with a ',...
+        'nonzero i_reg_group ID.'])
 end
 
 % Build the modal inertia matrix and convert to rad/s
@@ -360,22 +389,28 @@ else
     d_b_prior = zeros(0, 1);
 end
 
-% Step 5 - within-group equality regularization rows (empty when
-% disabled). EVERY pair of elements sharing the same nonzero
-% i_reg_group ID is regularized toward equality, not just adjacent
-% array positions, so a physically homogeneous region can span
-% non-adjacent elements (for example two bearing supports bracketing an
-% interposed, differently-grouped structure).
+% Step 5 - within-group regularization rows (empty when disabled). EVERY
+% pair of elements sharing the same nonzero i_reg_group ID is
+% regularized toward equal c/s, not just adjacent array positions, so a
+% physically homogeneous region can span non-adjacent elements (for
+% example two bearing supports bracketing an interposed,
+% differently-grouped structure). s is the stiffness relative to the
+% group mean, or 1 when d_kt is not supplied (equal damping).
 d_A_smooth = zeros(0, i_n_elem);
+d_reg_scale = ones(i_n_elem, 1);
 if d_lambda_smooth > 0
     i_groups = unique(i_reg_group(i_reg_group ~= 0));
     for idx_group = 1:numel(i_groups)
         idx_members = find(i_reg_group == i_groups(idx_group));
+        d_reg_scale(idx_members) =...
+            (d_kt(idx_members) / mean(d_kt(idx_members)));
         for idx_a = 1:(numel(idx_members) - 1)
             for idx_b = (idx_a + 1):numel(idx_members)
                 d_row = zeros(1, i_n_elem);
-                d_row(idx_members(idx_a)) = d_lambda_smooth;
-                d_row(idx_members(idx_b)) = -d_lambda_smooth;
+                d_row(idx_members(idx_a)) =...
+                    (d_lambda_smooth / d_reg_scale(idx_members(idx_a)));
+                d_row(idx_members(idx_b)) =...
+                    (-d_lambda_smooth / d_reg_scale(idx_members(idx_b)));
                 d_A_smooth = [d_A_smooth; d_row]; %#ok<AGROW>
             end
         end
@@ -663,6 +698,7 @@ struct_diag = struct(...
     'd_active_ub', d_active_ub,...
     'd_lambda_prior', d_lambda_prior,...
     'd_lambda_smooth', d_lambda_smooth,...
+    'd_reg_scale', d_reg_scale,...
     'd_zeta_elem_contrib', d_zeta_elem_contrib,...
     'd_zeta_local_thresh', d_zeta_local_thresh,...
     'd_zeta_elem_contrib_max', d_zeta_elem_contrib_max,...
@@ -679,7 +715,8 @@ return
 % ABOUT
 % Normalizes the N-1 (physical elements) / N (repository-convention,
 % trailing zero pad) sizing ambiguity shared by d_damp_prior, d_damp_lb,
-% d_damp_ub, and d_damp_prior_weight into a single N-1 column vector.
+% d_damp_ub, d_damp_prior_weight, and d_kt into a single N-1 column
+% vector.
 %
 % INPUT
 % x          (REQUIRED, NUMERIC VECTOR OR EMPTY) Raw parsed input.

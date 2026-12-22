@@ -35,7 +35,7 @@ The function shall:
 3. Enforce non-negative elemental damping.
 4. Allow exact manufacturer-provided damping values or manufacturer lower/upper bounds on selected elements.
 5. Allow prior engineering estimates of elemental damping to guide the solution.
-6. Optionally regularize damping variation only within user-defined physically homogeneous regions.
+6. Optionally regularize damping variation only within user-defined physically homogeneous regions, in proportion to elemental torsional stiffness when stiffness is supplied.
 7. Weight modal damping residuals using the relative confidence or uncertainty of each modal damping estimate.
 8. Recalculate the achieved modal damping ratios and report the fit error.
 9. Diagnose ill-conditioning and weakly identifiable elemental damping directions using SVD.
@@ -43,6 +43,8 @@ The function shall:
 11. Flag any element whose isolated contribution to a mode's reproduced damping ratio approaches or exceeds a documented light-damping validity threshold, since this indicates the classical normal-mode damping assumption may be breaking down even when the aggregate modal fit looks acceptable.
 
 The function shall not use direct matrix inversion to force an exact elemental damping solution when the inverse problem is ill-conditioned.
+
+The program flow is shown in Figure 1 (overall function) and Figure 2 (BVLS solver) in section 9.
 
 ---
 
@@ -148,7 +150,7 @@ The primary optimization problem shall be
 +
 \lambda_s^2
 \left\|
-\mathbf L\mathbf c
+\mathbf L\mathbf S^{-1}\mathbf c
 \right\|_2^2
 \right]
 }
@@ -167,7 +169,8 @@ where:
 - \(\mathbf W_\zeta\) weights modal damping residuals.
 - \(\mathbf c_0\) contains prior engineering or manufacturer damping estimates.
 - \(\mathbf W_p\) weights confidence in prior damping estimates.
-- \(\mathbf L\) is an optional first-difference regularization matrix operating only within physically homogeneous damping regions.
+- \(\mathbf L\) is an optional pairwise-difference regularization matrix operating only within physically homogeneous damping regions.
+- \(\mathbf S\) is a diagonal matrix of dimensionless relative stiffnesses \(s_i\), defined below. \(\mathbf S=\mathbf I\) when `d_kt` is not supplied.
 - \(\lambda_p\) controls prior-value regularization.
 - \(\lambda_s\) controls spatial smoothness regularization.
 - \(\mathbf c_L\) and \(\mathbf c_U\) are physical lower and upper bounds.
@@ -179,6 +182,51 @@ base MATLAB's `lsqnonneg`) to two-sided bounds. This requires no
 additional toolbox. Do not implement custom gradient descent, since this
 is a convex quadratic constrained least-squares problem with an exact
 active-set solution.
+
+### Stiffness-proportional regularization
+
+For a uniform shaft element whose internal damping comes from the shaft
+material, stiffness and damping share the same geometry:
+
+\[
+k_i = \frac{G I_{p,i}}{L_i},
+\qquad
+c_i = \frac{\eta I_{p,i}}{L_i}
+\qquad\Rightarrow\qquad
+\frac{c_i}{k_i} = \frac{\eta}{G}
+\]
+
+where \(G\) is the shear modulus and \(\eta\) is the viscous damping
+constant of the material. Elements of one material therefore share the
+same ratio \(c_i/k_i\), not the same \(c_i\). Where elemental damping is
+not known, the regularization should pull a group toward damping that is
+proportional to stiffness.
+
+For element \(i\) in regularization group \(g\) with \(n_g\) members,
+
+\[
+s_i = \frac{k_i}{\bar k_g},
+\qquad
+\bar k_g = \frac{1}{n_g}\sum_{j\in g}k_j
+\]
+
+so the smoothness term expands to
+
+\[
+\boxed{
+\lambda_s^2
+\sum_{g}\ \sum_{\substack{i<j\\ i,j\in g}}
+\left(
+\frac{c_i}{s_i}-\frac{c_j}{s_j}
+\right)^2
+}
+\]
+
+Normalizing by the group mean keeps \(s_i\) dimensionless and near 1, so
+\(c_i/s_i\) keeps the units of damping and \(\lambda_s\) keeps its
+meaning. When every element in a group has the same stiffness,
+\(s_i=1\) and the term reduces to the equal-damping form
+\((c_i-c_j)^2\).
 
 ---
 
@@ -290,9 +338,21 @@ If both `d_u_zeta_r` and `d_mode_weight` are provided, reject the input as ambig
 - Size: \(N-1\).
 - Default: `[]`.
 
-Every pair of elements sharing the same nonzero group ID is regularized toward equality, not only adjacent array positions, so one physically homogeneous region can span non-adjacent elements (for example two bearing supports bracketing an interposed, differently-grouped structure). Do not smooth across couplings, gear meshes, rotor-forging boundaries, or other physical discontinuities.
+Every pair of elements sharing the same nonzero group ID is regularized toward equal damping, or toward equal damping-to-stiffness ratio when `d_kt` is supplied, not only adjacent array positions, so one physically homogeneous region can span non-adjacent elements (for example two bearing supports bracketing an interposed, differently-grouped structure). Do not smooth across couplings, gear meshes, rotor-forging boundaries, or other physical discontinuities.
 
 Preferred behavior: require `i_reg_group` whenever `d_lambda_smooth > 0`.
+
+### `d_kt`
+- Non-negative numeric vector or empty.
+- Size: \(N-1\) physical elements or repository-compatible \(N\)-element vector with trailing zero.
+- Units: N-m/rad. Any consistent stiffness unit gives the same result, because only stiffness ratios within a group are used.
+- Default: `[]`.
+
+Elemental torsional stiffness used to scale the smoothness term (section 4). It has no effect when `d_lambda_smooth = 0`, and it does not affect elements with group ID 0.
+
+- If omitted, grouped elements are regularized toward equal damping.
+- If supplied, every grouped element must have positive, finite stiffness.
+- To apply stiffness-proportional damping to all elements whose damping is unknown, give those elements one shared group ID.
 
 ### `d_zeta_local_thresh`
 - Non-negative scalar.
@@ -384,6 +444,7 @@ struct_diag.d_active_lb
 struct_diag.d_active_ub
 struct_diag.d_lambda_prior
 struct_diag.d_lambda_smooth
+struct_diag.d_reg_scale
 struct_diag.d_zeta_elem_contrib
 struct_diag.d_zeta_local_thresh
 struct_diag.d_zeta_elem_contrib_max
@@ -394,6 +455,10 @@ struct_diag.d_active_set_change_count
 struct_diag.b_active_set_changed
 struct_diag.i_n_active_set_changes
 ```
+
+`d_reg_scale` is the \(N-1\) element vector of relative stiffnesses \(s_i\)
+applied to the smoothness term (section 4). It is 1 for ungrouped elements,
+and for every element when `d_kt` is omitted or `d_lambda_smooth = 0`.
 
 `d_zeta_elem_contrib` is the \(n_r \times (N-1)\) matrix of per-element, per-mode
 contributions to the reproduced damping ratio, `d_A_zeta .* d_damp_int_elem.'`
@@ -414,6 +479,55 @@ one perturbation case.
 ---
 
 ## 9. Core algorithm
+
+### Program flow
+
+**Figure 1. Overall program flow of `CalcTorsDampFromModalConstrained`**
+
+```mermaid
+flowchart TD
+    A(["Start: inertia, mode shapes, frequencies, target damping ratios, options"]) --> B{"Step 1: Inputs valid?"}
+    B -- No --> X(["Stop with error"])
+    B -- Yes --> C["Step 2: Build modal inertia and influence matrices"]
+    C --> D["Step 3: Build mode weights"]
+    D --> E["Step 4: Build prior rows<br/>(none if d_lambda_prior = 0)"]
+    E --> F{"Step 5: Is d_lambda_smooth > 0?"}
+    F -- No --> I
+    F -- Yes --> G["Set relative stiffness s within each group<br/>s = k / group mean k<br/>(s = 1 if d_kt is omitted)"]
+    G --> H["Build a scaled difference row for every pair in each group"]
+    H --> I["Step 6: Stack modal, prior, and smoothness rows"]
+    I --> J["Step 7: Solve with BVLS<br/>(Figure 2)"]
+    J --> K["Check the nominal solution, warn if needed: convergence, modal fit, conditioning, upper bounds, local damping"]
+    K --> L{"Any nonzero input uncertainty left to perturb?"}
+    L -- Yes --> M["Perturb one input up, then down"]
+    M --> N["For each case: rebuild influence matrix, re-solve with BVLS, and count active-bound changes"]
+    N --> O["Add the mean absolute change, squared, to the running sums"]
+    O --> L
+    L -- No --> P["Take square roots of the sums (RSS)<br/>Warn if any active bound changed"]
+    P --> Q(["Return damping, fitted damping ratios, uncertainties, and diagnostics"])
+```
+
+**Figure 2. BVLS solver flow (`localBVLS`)**
+
+```mermaid
+flowchart TD
+    A(["Start: A, b, lower and upper bounds"]) --> B["Set every element to its lower bound<br/>Elements with equal bounds stay fixed"]
+    B --> C{"Iteration limit exceeded?"}
+    C -- Yes --> Y(["Return bound-feasible result<br/>exit flag = 0"])
+    C -- No --> D["Calculate the gradient of the fit for elements held at a bound"]
+    D --> E{"Would releasing any element improve the fit?"}
+    E -- No --> Z(["Return optimal result<br/>exit flag = 1"])
+    E -- Yes --> F["Free the element with the largest gradient"]
+    F --> G{"Any free elements?"}
+    G -- No --> C
+    G -- Yes --> H["Solve ordinary least squares for the free elements only"]
+    H --> I{"All free elements within bounds?"}
+    I -- Yes --> J["Accept the solution"]
+    J --> C
+    I -- No --> K["Move toward the solution until the first element reaches a bound"]
+    K --> L["Fix that element at the bound"]
+    L --> G
+```
 
 ### Step 1 — Validate and normalize inputs
 
@@ -469,7 +583,19 @@ d_b_prior = ...
 
 ### Step 5 — Construct within-group equality regularization matrix
 
-For each nonzero group ID, add a first-difference row for every pair of elements sharing that ID (not only adjacent array positions), so a physically homogeneous region can span non-adjacent elements.
+For each nonzero group ID, calculate the relative stiffness of its members (ones when `d_kt` is omitted):
+
+```matlab
+d_reg_scale(idx_members) = ...
+    d_kt(idx_members) / mean(d_kt(idx_members));
+```
+
+Then add a scaled difference row for every pair of elements sharing that ID (not only adjacent array positions), so a physically homogeneous region can span non-adjacent elements:
+
+```matlab
+d_row(idx_i) =  d_lambda_smooth / d_reg_scale(idx_i);
+d_row(idx_j) = -d_lambda_smooth / d_reg_scale(idx_j);
+```
 
 ### Step 6 — Build augmented least-squares system
 
@@ -503,7 +629,7 @@ d_damp_int_elem = localBVLS( ...
 solver (base MATLAB only, no `Aeq`/`beq` equality-constraint mechanism);
 exact manufacturer values are imposed purely via `d_damp_lb(idx) ==
 d_damp_ub(idx)`, and such elements are permanently excluded from the
-solver's free set.
+solver's free set. Figure 2 shows the solver logic.
 
 ---
 
@@ -611,7 +737,7 @@ An optional diagnostic may verify the minimum eigenvalue of the symmetrized damp
 
 ## 13. Sequential perturbation uncertainty
 
-Preserve the existing sequential perturbation framework, but every perturbation shall re-run the same constrained regularized optimization.
+Preserve the existing sequential perturbation framework, but every perturbation shall re-run the same constrained regularized optimization. Figure 1 (section 9) shows where this loop sits in the program flow.
 
 Perturb:
 
@@ -625,7 +751,7 @@ For each case:
 1. Rebuild `d_J_modal`.
 2. Rebuild `d_G`.
 3. Rebuild `d_A_zeta`.
-4. Re-solve with identical bounds, weights, priors, regularization groups, and regularization strengths.
+4. Re-solve with identical bounds, weights, priors, regularization groups, stiffness scaling, and regularization strengths.
 5. Compare the perturbed active set (which elements sit at `d_damp_lb`/`d_damp_ub` within tolerance) against the nominal active set recorded in `struct_diag.d_active_lb`/`struct_diag.d_active_ub`, and record any element whose active/inactive status differs.
 6. Accumulate the elemental damping changes using the existing root-sum-square procedure.
 7. Accumulate the reproduced modal damping ratio changes (this case's `A_zeta*c` versus the nominal `d_zeta_fit`) via the same root-sum-square procedure, yielding `d_u_zeta_fit`.
@@ -693,6 +819,8 @@ Inappropriate:
 
 Regularization shall be opt-in.
 
+Supply `d_kt` when a group contains elements of different length or diameter and the damping is expected to come from the shaft material. Omit it, or separate the elements into different groups, when the damping comes mainly from shrink fits, windings, joints, or other mechanisms that do not scale with shaft stiffness.
+
 ---
 
 ## 16. Default behavior
@@ -704,6 +832,7 @@ d_damp_lb       = zeros(i_n_elem,1);
 d_damp_ub       = inf(i_n_elem,1);
 d_lambda_prior  = 0;
 d_lambda_smooth = 0;
+d_kt            = [];
 d_mode_weight   = ones(i_n_modes,1);
 ```
 
@@ -732,6 +861,8 @@ CalcTorsDampFromModalConstrained:IllConditioned
 CalcTorsDampFromModalConstrained:PoorModalFit
 CalcTorsDampFromModalConstrained:ActiveUpperBound
 CalcTorsDampFromModalConstrained:InvalidRegGroup
+CalcTorsDampFromModalConstrained:InvalidStiffness
+CalcTorsDampFromModalConstrained:InvalidElementVectorSize
 CalcTorsDampFromModalConstrained:InvalidBounds
 CalcTorsDampFromModalConstrained:AmbiguousModeWeight
 CalcTorsDampFromModalConstrained:LocalDampingAssumptionViolated
@@ -777,6 +908,7 @@ Plotting should remain outside this computational function. `struct_diag` shall 
     'd_lambda_prior', 1.0, ...
     'd_lambda_smooth', 0.1, ...
     'i_reg_group', i_reg_group, ...
+    'd_kt', d_kt, ...
     'd_u_MoIp', d_u_MoIp, ...
     'd_u_eigvec', d_u_eigvec, ...
     'd_u_ft_cpm', d_u_ft_cpm);
@@ -800,6 +932,9 @@ A `matlab.unittest` suite shall include at least:
 10. **Repository padding convention** — verify the final damping and uncertainty entries are zero.
 11. **Local damping assumption flag** — verify `CalcTorsDampFromModalConstrained:LocalDampingAssumptionViolated` is raised, and `b_local_damping_flag` is true, when a single element's contribution to a mode's damping ratio is forced (for example via `d_damp_lb`/`d_damp_ub`) at or above `d_zeta_local_thresh`, and verify no warning/flag occurs for a case comfortably below it.
 12. **Perturbation active-set stability** — verify `CalcTorsDampFromModalConstrained:UnstablePerturbationActiveSet` is raised, `b_active_set_changed` is true for the affected element, and `d_active_set_change_count` is nonzero, when a perturbation case is constructed to push an element on/off an active bound; verify all three stay at their zero/false defaults when no perturbation case changes the active set.
+13. **Stiffness-proportional regularization** — verify strong smoothing with unequal `d_kt` gives equal damping-to-stiffness ratios within a group and leaves elements outside the group unchanged.
+14. **Equal-stiffness equivalence** — verify that supplying equal `d_kt` within each group gives the same result as omitting `d_kt`.
+15. **Invalid stiffness input** — verify an error for a wrong-length `d_kt` and for zero stiffness on a grouped element.
 
 ---
 
@@ -817,6 +952,9 @@ A `matlab.unittest` suite shall include at least:
 10. No additional MATLAB toolbox is required; the bound-constrained solve uses a self-contained BVLS active-set implementation (base MATLAB only).
 11. A good aggregate modal fit (`d_rmse_zeta`) does not by itself confirm the classical normal-mode damping assumption in section 3 still holds; the `d_zeta_elem_contrib`/`d_zeta_local_thresh` check in section 11 exists specifically to catch a single dominant, heavily-damped element (most likely under a manufacturer-imposed bound or exact value) that the aggregate fit and the SVD conditioning diagnostics would not otherwise reveal.
 12. The sequential-perturbation RSS uncertainty procedure assumes a smooth, locally linear response to each perturbed input; this assumption fails for any element whose active-bound status changes during perturbation, so `d_active_set_change_count`/`b_active_set_changed` must be computed and surfaced unconditionally rather than left as an optional Monte Carlo suggestion.
+13. Stiffness-proportional regularization assumes the grouped elements share one material and that internal material damping dominates. It sets the damping ratio between elements, not the overall damping level, which is still determined by the modal targets, priors, and bounds.
+14. `d_kt` is held at its nominal value during sequential perturbation, so `d_u_damp_int` and `d_u_zeta_fit` do not include stiffness uncertainty in the regularization scaling.
+15. Update Figures 1 and 2 (section 9) whenever the order of operations or the solver logic changes.
 
 ---
 
