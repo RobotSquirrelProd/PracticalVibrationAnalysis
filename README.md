@@ -43,12 +43,23 @@ The `matlab/` folder contains the reference torsional-analysis implementation us
     - Depends on: `CalcFreeFreeTorsResp.m` (for model preprocessing and modal data).
     - Outputs include state-space model (`ss_rotor`) in addition to modal/plot outputs.
 
+- `CalcTorsDampFromModalConstrained.m`
+    - Purpose: Estimates the internal damping of each shaft element from target modal damping ratios, while keeping every damping value physically realizable (non-negative by default).
+    - Required inputs: station inertias (`d_MoIp`), mode shapes (`d_eigvec`), natural frequencies in CPM (`d_ft_cpm`), and target damping ratios (`d_zeta_r`). Use elastic modes only; leave out the rigid-body mode.
+    - Optional inputs: lower/upper bounds or exact manufacturer values, prior estimates, mode weights, smoothing within user-defined element groups, and input uncertainties.
+    - Smoothing: off by default. When enabled, elements in the same group (`i_reg_group`) are pulled toward equal damping. If torsional stiffness (`d_kt`) is also supplied, they are pulled toward damping proportional to stiffness instead. Supply `d_kt` when the damping comes mainly from the shaft material, not from fits, windings, or joints.
+    - Outputs include element damping (`d_damp_int`), the damping ratios it reproduces (`d_zeta_fit`), uncertainties for both, and diagnostics (`struct_diag`).
+    - Units: SI (kg-m^2, N-m-s/rad). Convert inputs first if the rest of the model uses in-lbf units.
+    - Output order differs from `CalcTorsDampFromModal.m`, so update the output list when switching between them.
+    - Full specification: [CalcTorsDampFromModalConstrained.md](matlab/CalcTorsDampFromModalConstrained.md)
+
 ### Typical MATLAB Workflow
 
 1. Build a torsional model (vectors for inertia and stiffness, optionally damping and gear ratio).
 2. Run `CalcFreeFreeTorsResp` to inspect natural frequencies and mode shapes.
-3. Run `CalcForcedTorsResp` to build a forced-response state-space model for transfer-function/Bode workflows.
-4. Use `CalcAngleFromStress` for section-level twist calculations from stress inputs.
+3. If modal damping ratios are known but element damping is not, run `CalcTorsDampFromModalConstrained` to estimate `d_damp_int`.
+4. Run `CalcForcedTorsResp` to build a forced-response state-space model for transfer-function/Bode workflows.
+5. Use `CalcAngleFromStress` for section-level twist calculations from stress inputs.
 
 ### Quick Start Example
 
@@ -68,6 +79,20 @@ d_obs = [1, 1, 1, 0, 0, 0];
 [~, ~, ~, ~, ss_rotor] = CalcForcedTorsResp(d_MoIp, d_kt, d_len, d_damp_int, d_damp_ext, d_obs);
 ```
 
+### Estimating Element Damping from Modal Damping
+
+This call uses stiffness-proportional smoothing. Replace the inputs with values from your own model:
+
+```matlab
+[d_damp_int, ~, d_zeta_fit, ~, struct_diag] =...
+    CalcTorsDampFromModalConstrained(d_MoIp, d_eigvec, d_ft_cpm, d_zeta_r,...
+    'd_lambda_smooth', d_lambda_smooth,... % Smoothing strength (0 = off)
+    'i_reg_group', i_reg_group,...         % Group ID per element (0 = not smoothed)
+    'd_kt', d_kt);                         % Omit to smooth toward equal damping
+```
+
+Compare `d_zeta_fit` with `d_zeta_r` before using the result. A good fit does not mean the element damping values are unique; `struct_diag` reports how well the modes determine them.
+
 ### Running MATLAB Unit Tests
 
 From MATLAB in the `matlab/` folder:
@@ -76,12 +101,13 @@ From MATLAB in the `matlab/` folder:
 table(runtests("CalcAngleFromStress_Tests.m"))
 table(runtests("CalcFreeFreeTorsResp_Tests.m"))
 table(runtests("CalcForcedTorsResp_Tests.m"))
+table(runtests("CalcTorsDampFromModalConstrained_Tests.m"))
 ```
 
 ### Dependencies
 
 - MATLAB
-- Control System Toolbox (required by the torsional response solvers)
+- Control System Toolbox (required by the torsional response solvers; not needed for `CalcTorsDampFromModalConstrained`)
 
 ## Python Torsional Vibration Analysis
 The repository includes python code for free-free and forced torsional vibration analysis. As of Apr 2026 I am still porting over the functions from MATLAB. I have a hello world notebook with examples in the root of the repository:
